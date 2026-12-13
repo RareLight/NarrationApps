@@ -100,8 +100,9 @@ struct PronunciationPreviewArtifact: Sendable {
         let operationID = UUID(); token = operationID; workID = operationID
         task = Task { [weak self] in
             await previous?.value
-            guard let self, !Task.isCancelled, self.token == operationID else { return }
+            guard let self else { return }
             defer { if self.workID == operationID { self.workID = nil; self.task = nil } }
+            guard !Task.isCancelled, self.token == operationID else { return }
             do { try await operation() }
             catch is CancellationError {}
             catch { if self.token == operationID { self.error = error.localizedDescription } }

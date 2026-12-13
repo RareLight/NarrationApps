@@ -87,6 +87,68 @@ private func episode(title: String, notesHash: String? = nil,
     #expect(!xml.contains("<script"))
 }
 
+@Test func feedNumbersDirectImageLinksInBothShowNotesFields() throws {
+    let source = URL(string: "https://site.example/voyager")!
+    let directImage = URL(string: "https://cdn.example/probe.JPG?width=800&format=auto")!
+    let opaqueImage = URL(string: "https://cdn.example/media/abc123")!
+    let gallery = URL(string: "https://site.example/gallery?cover=probe.jpg")!
+    let article = SemanticArticle(title: "Voyager", originalURL: source, finalURL: source,
+        canonicalURL: nil, author: nil, blocks: [
+            .init(kind: .paragraph, text: "Voyager continues to send data from interstellar space."),
+            .init(kind: .caption, text: "The Voyager spacecraft", imageURL: opaqueImage),
+        ], warnings: [], extractorVersion: ArticleExtractor.version, links: [
+            .init(label: "cdn.example", url: directImage),
+            .init(label: "Mission gallery", url: gallery),
+            .init(label: "Duplicate", url: directImage),
+            .init(label: "cdn.example", url: opaqueImage),
+        ])
+    let notes = try #require(try Narration.prepare(article, limit: 500).showNotes)
+    let savedNotes = try JSONDecoder().decode(DocumentShowNotes.self, from: JSONEncoder().encode(notes))
+    #expect(savedNotes.imageLinkURLs == [opaqueImage])
+    var ep = try episode(title: "Voyager", notes: savedNotes).0
+    defer { try? FileManager.default.removeItem(at: ep.settings.audio.deletingLastPathComponent()) }
+    ep.showNotesAudioHash = ep.audioHash
+    ep.delivery = DeliveryState(status: .uploaded, remotePath: "audio/\(ep.id).m4a",
+                               uploadedByteLength: ep.info?.byteLength)
+
+    let data = try RSS.renderRemote([ep], channel: remoteChannel)
+    let xml = String(decoding: data, as: UTF8.self)
+    let expectedLinks = [
+        "<a href=\"https://cdn.example/probe.JPG?width=800&amp;format=auto\">Image 1</a>",
+        "<a href=\"\(gallery.absoluteString)\">Mission gallery</a>",
+        "<a href=\"\(opaqueImage.absoluteString)\">Image 2</a>",
+    ]
+    for link in expectedLinks {
+        #expect(xml.components(separatedBy: RSS.escaped(link)).count == 3, "Each link appears once per RSS notes field")
+    }
+    #expect(!xml.contains("&gt;cdn.example&lt;") && !xml.contains("&gt;Duplicate&lt;"))
+    let item = try #require(try ServerFeedParser.parse(data).first)
+    #expect(item.showNotesHasEncoded)
+    #expect(try RSS.renderRemote([recoveredEpisode(from: ep, item: item)], channel: remoteChannel) == data)
+}
+
+@Test func linkedExtensionlessImageIsNumberedAfterHTMLExtraction() throws {
+    let page = URL(string: "https://site.example/article")!
+    let image = URL(string: "https://site.example/media/opaque")!
+    let text = "The spacecraft sends observations back to Earth as its instruments measure conditions in interstellar space."
+    let html = """
+    <html><head><title>Voyager</title></head><body><article><h1>Voyager</h1><p>\(text)</p>
+    <figure><a href="/media/opaque"><img src="/media/opaque" alt="Probe view"></a></figure>
+    <figure><a href="/related"><img src="/media/thumb" alt="Read more"></a></figure><p>\(text)</p>
+    </article></body></html>
+    """
+    let article = try ArticleExtractor.extract(html: html, originalURL: page, finalURL: page).article
+    let notes = try #require(try Narration.prepare(article, limit: 500).showNotes)
+    #expect(notes.imageLinkURLs == [image])
+    let fixture = try episode(title: "Voyager", notes: notes)
+    var ep = fixture.0
+    defer { try? FileManager.default.removeItem(at: ep.settings.audio.deletingLastPathComponent()) }
+    ep.showNotesAudioHash = fixture.1
+    let xml = String(decoding: try RSS.render([ep], settings: ep.settings), as: UTF8.self)
+    #expect(xml.components(separatedBy: "/media/opaque&quot;&gt;Image 1").count == 3)
+    #expect(xml.contains("/related&quot;&gt;Read more"))
+}
+
 @Test func feedSuppressesStaleNotesWhenAudioHashChanges() throws {
     let notes = DocumentShowNotes(summary: "Old summary.", links: [], chapters: [])
     var old = try episode(title: "O", notes: notes,

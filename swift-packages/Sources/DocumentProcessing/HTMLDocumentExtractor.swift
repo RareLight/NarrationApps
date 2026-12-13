@@ -18,6 +18,7 @@ public struct ParsedWebArticle: Sendable {
     public let previewImageURL: URL?
     /// Authored source links captured inside the readable article content.
     public let links: [DocumentSourceLink]
+    public let imageLinkURLs: [URL]
     public var document: SemanticDocument { .init(title: title, author: author, blocks: blocks, warnings: warnings, extractorVersion: extractorVersion, links: links) }
 }
 
@@ -62,11 +63,15 @@ public enum HTMLDocumentExtractor {
         // relative hrefs resolved explicitly against the final URL;
         // fragment-only refs are internal navigation and skipped.
         var linkCandidates: [(label: String, url: String)] = []
+        var imageTargets = Set<URL>()
         for anchor in try cleaned.select("a[href]") {
             let raw = try anchor.attr("href")
             guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#") else { continue }
             guard let resolved = URL(string: raw, relativeTo: finalURL)?.absoluteURL.absoluteString,
                   !resolved.isEmpty else { continue }
+            let imageCaptions = try anchor.select("[data-voicerelay-image-url]")
+            if try imageCaptions.contains(where: { try $0.attr("data-voicerelay-image-url") == resolved }),
+               let url = URL(string: resolved) { imageTargets.insert(url) }
             let label = (try? anchor.text()) ?? ""
             linkCandidates.append((label.trimmingCharacters(in: .whitespacesAndNewlines), resolved))
         }
@@ -88,7 +93,7 @@ public enum HTMLDocumentExtractor {
             canonicalURL: canonicalURL.flatMap { ["https", "http"].contains($0.scheme ?? "") && $0.user == nil && $0.password == nil ? $0 : nil },
             author: result.byline, blocks: blocks, warnings: warnings, extractorVersion: version,
             sourceName: try metadata(original, key: "og:site_name").first.map { String(normalize($0).prefix(200)) },
-            previewImageURL: try previewImage(original, baseURL: finalURL), links: articleLinks),
+            previewImageURL: try previewImage(original, baseURL: finalURL), links: articleLinks, imageLinkURLs: articleLinks.map(\.url).filter { imageTargets.contains($0) }),
                                  cleanedHTML: "<!doctype html>\n" + (try cleaned.outerHtml()))
     }
 

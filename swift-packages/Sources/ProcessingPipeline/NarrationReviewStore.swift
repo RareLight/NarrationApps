@@ -74,11 +74,64 @@ public struct NarrationReviewStore: Sendable {
         }
         return result
     }
-    public func records() throws -> [Summary] {
-        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            .compactMap { UUID(uuidString: $0.lastPathComponent) }.prefix(100)
-            .map { let record = try load($0); return Summary(id: record.id, created: record.created, passages: record.plan.utterances.count, complete: record.complete) }.sorted { $0.created > $1.created }
+    public struct Listing: Sendable {
+        public let records: [Summary]
+        public let unavailableCount: Int
+    }
+
+    /// Discovery decodes the header and counts receipts. Opening a take still
+    /// validates its plan and receipt contents before offering any actions.
+    private struct Header: Decodable {
+        let version: Int, id: UUID, created: Date, passages: Int, embeddedArtifacts: Set<Int>
+        private enum Keys: String, CodingKey { case version, id, created, plan, artifacts, utterances }
+        private struct ArtifactPresence: Decodable {
+            let present: Bool
+            init(from decoder: Decoder) throws { present = try decoder.singleValueContainer().decodeNil() == false }
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Keys.self)
+            version = try fields.decode(Int.self, forKey: .version)
+            id = try fields.decode(UUID.self, forKey: .id)
+            created = try fields.decode(Date.self, forKey: .created)
+            let plan = try fields.nestedContainer(keyedBy: Keys.self, forKey: .plan)
+            let utterances = try plan.nestedUnkeyedContainer(forKey: .utterances)
+            let artifacts = try fields.decode([ArtifactPresence].self, forKey: .artifacts)
+            guard let count = utterances.count, (1...10_000).contains(count), artifacts.count == count else {
+                throw SpeechFailure(.storage)
+            }
+            passages = count
+            embeddedArtifacts = Set(artifacts.indices.filter { artifacts[$0].present })
+        }
+    }
+
+    public func records() throws -> [Summary] { try listing().records }
+
+    public func listing() throws -> Listing {
+        let directories: [URL]
+        do { directories = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return Listing(records: [], unavailableCount: 0)
+        }
+        var summaries: [Summary] = [], unavailable = 0
+        for directory in directories {
+            try AudioWorkCheckpoint.check()
+            guard let id = UUID(uuidString: directory.lastPathComponent) else { continue }
+            do {
+                let manifest = try file(id, "review.json")
+                let header = try JSONDecoder().decode(Header.self, from: read(manifest, maximum: 16 * 1_024 * 1_024))
+                guard header.version == 1, header.id == id else { throw SpeechFailure(.storage) }
+                let names = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
+                let complete = (0..<header.passages).allSatisfy {
+                    header.embeddedArtifacts.contains($0) || (names.contains("\($0).json") && names.contains("\($0).f32"))
+                }
+                summaries.append(.init(id: id, created: header.created, passages: header.passages, complete: complete))
+            } catch is CancellationError { throw CancellationError() }
+            catch let interruption as any AudioWorkInterruption { throw interruption }
+            catch { unavailable += 1 }
+        }
+        summaries.sort { ($0.created, $0.id.uuidString) > ($1.created, $1.id.uuidString) }
+        return Listing(records: summaries, unavailableCount: unavailable)
     }
     public func record(_ id: UUID, index: Int, samples: [Float]) throws {
         let value = try load(id)

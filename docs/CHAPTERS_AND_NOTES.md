@@ -20,7 +20,10 @@ Overcast documents support for embedded MP3 and M4A chapters. [Overcast podcaste
 
 The notes also include readable timecodes as a fallback.
 Tappable web links in file descriptions depend on the player. VoiceRelay's RSS
-show notes include real HTML bulleted links.
+show notes include bulleted links. Direct image links appear as **Image 1**,
+**Image 2**, and so on in the order they appear in the notes. VoiceRelay recognizes
+image file extensions and links that match image URLs captured from the article.
+Numbered links open the original images.
 
 No chapter-specific external links or images are generated. Container roundtrip
 fixtures are engineering evidence, not acceptance in Overcast, Apple Books, or

@@ -57,6 +57,25 @@ final class PronunciationTests: XCTestCase {
         XCTAssertThrowsError(try second.save(entries: [], expectedRevision: nil))
         XCTAssertEqual(try Data(contentsOf: first.file), invalid)
     }
+    func testOversizedSavePreservesPreviousBytesAndRevision() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PronunciationStore(file: root.appendingPathComponent("overrides.json"))
+        let previous = try store.save(entries: [.init(word: "Mina", spelling: "mee nah")], expectedRevision: nil)
+        let original = try Data(contentsOf: store.file)
+        let entries = (0..<500).map { index in
+            PronunciationEntry(word: "word\(index)", spelling: "word", documentTitle: String(repeating: "語", count: 300),
+                               model: "kokoro", phonemes: String(repeating: "ɑ", count: 510))
+        }
+        XCTAssertThrowsError(try store.save(entries: entries, expectedRevision: previous.revision)) {
+            XCTAssertEqual($0 as? PronunciationError, .fileTooLarge)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.file), original)
+        XCTAssertEqual(try store.load().revision, previous.revision)
+        let shortened = try store.save(entries: Array(entries.prefix(490)), expectedRevision: previous.revision)
+        XCTAssertEqual(try store.load().revision, shortened.revision)
+    }
+
     func testStoreBoundsAndRepeatedReadsDoNotUseStaleFileSize() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

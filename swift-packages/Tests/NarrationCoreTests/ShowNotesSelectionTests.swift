@@ -32,6 +32,15 @@ private func entry(_ id: String, _ label: String, _ depth: Int, _ block: Int?) -
     #expect(result.chapters.map { $0.title } == ["Opening", "A", "B"])
 }
 
+@Test func bookDescendsPastUnresolvedOutlineLevel() {
+    let outline = [entry("wrapper", "Book", 0, 0),
+        DocumentOutlineEntry(id: "missing", label: "Group", depth: 1, precision: .unresolved),
+        entry("one", "First", 2, 1), entry("two", "Second", 2, 2)]
+    let blocks = ["Introduction", "First prose", "Second prose"].map { block(.paragraph, $0) }
+    let result = ChapterSelection.select(entries: outline, blocks: blocks, spoken: [0, 1, 2], documentTitle: nil, style: .book)
+    #expect(result.chapters.map(\.title) == ["Opening", "First", "Second"])
+}
+
 @Test func bookFallsBackToShallowestHeadings() {
     let blocks = [block(.heading, "Part", 1), block(.paragraph, "x"),
                   block(.heading, "A", 2), block(.heading, "B", 2)]
@@ -98,6 +107,26 @@ private func entry(_ id: String, _ label: String, _ depth: Int, _ block: Int?) -
     let article = ChapterSelection.select(entries: entries, blocks: pageBlocks,
         spoken: [1, 2], documentTitle: nil, style: .article)
     #expect(article.chapters.map { $0.blockIndex } == [1])
+}
+
+@Test func pdfPageIndexPreservesAmbiguousFallbackAndChecksCancellation() throws {
+    let blocks: [ContentBlock] = [
+        .init(kind: .paragraph, text: "First eligible block", pdfPageIndex: 0),
+        .init(kind: .paragraph, text: "Same title", pdfPageIndex: 0),
+        .init(kind: .heading, text: "Same title", pdfPageIndex: 0)
+    ]
+    let entries = [DocumentOutlineEntry(id: "page", label: "Same title", pageIndex: 0, precision: .page)]
+    let result = ChapterSelection.select(entries: entries, blocks: blocks, spoken: [0, 1, 2], documentTitle: nil, style: .book)
+    #expect(result.chapters.first?.blockIndex == 0)
+    #expect(result.chapters.first?.precision == .page)
+    var checkpoints = 0
+    #expect(throws: CancellationError.self) {
+        try ChapterSelection.select(entries: entries, blocks: blocks, spoken: [0, 1, 2],
+            documentTitle: nil, style: .book) {
+                checkpoints += 1
+                if checkpoints == 2 { throw CancellationError() }
+            }
+    }
 }
 
 @Test func sanitizeRejectsMissingHostKeepsExternalFragments() {

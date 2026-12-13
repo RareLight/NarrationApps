@@ -17,7 +17,7 @@ public struct PronunciationEntry: Codable, Identifiable, Equatable, Sendable {
 }
 
 public enum PronunciationError: Error, LocalizedError, Equatable {
-    case invalidEntry, duplicateWord, tooManyEntries, tooManyApplications, conflict, invalidFile
+    case invalidEntry, duplicateWord, tooManyEntries, tooManyApplications, conflict, invalidFile, fileTooLarge
     public var errorDescription: String? {
         switch self {
         case .invalidEntry: "Enter a word (up to 120 characters) and a spelling (up to 160). English spellings use English letters, spaces, hyphens and apostrophes. Advanced phones require Kokoro; check the language and scope fields."
@@ -25,6 +25,7 @@ public enum PronunciationError: Error, LocalizedError, Equatable {
         case .tooManyEntries: "The pronunciation dictionary supports up to 500 entries."
         case .tooManyApplications: "The document has too many pronunciation replacements to prepare safely. Divide it into smaller sections. No content was truncated."
         case .conflict: "The dictionary changed in another app. Reload it before saving your changes."
+        case .fileTooLarge: "The pronunciation dictionary exceeds 1 MiB. Shorten or remove some entries and save again."
         case .invalidFile: "The pronunciation dictionary could not be read. Its existing contents have been preserved."
         }
     }

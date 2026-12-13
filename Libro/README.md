@@ -71,7 +71,10 @@ and excluded. A changed source or destination fails closed; restore the original
 location or create a new batch. **Discard Checkpoints…** removes only private
 recovery data and preserves source files and completed recordings. Interrupted
 records remain until resumed or explicitly discarded; fully settled, verified
-records are cleaned after the batch. Unavailable/damaged records are retained.
+records are cleaned after the batch. Unavailable or damaged records are retained.
+For an unpacked EPUB, recovery verifies the book resources inside the folder.
+The batch keeps its own copy of captured cover artwork, so later cover changes
+apply to future batches.
 
 Live VoiceServer API requests take priority over Libro, then podcasts. Automatic
 suspension retains the partial recording and verified chunks; manual Pause stays

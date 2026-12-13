@@ -10,7 +10,10 @@ import Pronunciation
 /// Explicit private batch recovery. Opening a record never starts work. The app
 /// must restore file access and obtain an explicit Resume before running it.
 public final class LibroBatchRecovery: @unchecked Sendable {
-    private struct FileProof: Codable, Equatable { let bytes: Int64; let device: UInt64; let inode: UInt64; let sha256: String }
+    private struct FileProof: Codable, Equatable {
+        let bytes: Int64, device: UInt64, inode: UInt64, sha256: String
+        var unpackedEPUB: Bool? = nil
+    }
     private struct Document: Codable {
         let id: UUID, source: URL, canonicalSource: URL, destination: URL
         let kind: DocumentKind, encoding: TextFileEncoding
@@ -23,7 +26,9 @@ public final class LibroBatchRecovery: @unchecked Sendable {
         let version: Int, id: UUID, documents: [Document], output: URL, workspace: URL
         let settings: SpeechSettings, describeImages: Bool, format: AudioOutputFormat
         let entries: [PronunciationEntry], pronunciationFingerprint: String, options: NarrationOptions
-        let covers: [UUID: Data], approved: Set<UUID>
+        let covers: [UUID: Data]?
+        let coverDigests: [UUID: String]?
+        let approved: Set<UUID>
         let textPreparationWorkers: Int?
     }
     private struct QueueRecord: Codable { let current: UUID?; let pending: [UUID]; let paused: Bool }
@@ -73,43 +78,65 @@ public final class LibroBatchRecovery: @unchecked Sendable {
             Document(id: doc.id, source: doc.input.source, canonicalSource: try OutputPaths.resolved(doc.input.source), destination: doc.destination,
                 kind: doc.input.kind, encoding: doc.input.textEncoding, forcePDFOCR: doc.input.forcePDFOCR ? true : nil,
                 relativeInput: doc.input.relativePath, relativeOutput: doc.relativeOutput,
-                replacesExisting: doc.replacesExisting, sourceProof: try Self.proof(doc.input.source),
+                replacesExisting: doc.replacesExisting, sourceProof: try Self.sourceProof(doc.input.source, kind: doc.input.kind),
                 destinationProof: doc.replacesExisting ? try Self.proof(doc.destination) : nil)
         }
-        let capture = Manifest(version: 1, id: request.id, documents: documents, output: request.outputDirectory, workspace: request.workspace,
+        let capture = Manifest(version: 2, id: request.id, documents: documents, output: request.outputDirectory, workspace: request.workspace,
             settings: settings, describeImages: request.describeImages, format: request.outputFormat, entries: dictionary.entries,
-            pronunciationFingerprint: dictionary.fingerprint, options: request.narrationOptions, covers: request.coverArtwork.mapValues(\.data),
+            pronunciationFingerprint: dictionary.fingerprint, options: request.narrationOptions, covers: nil, coverDigests: request.coverArtwork.mapValues(\.digest),
             approved: request.approvedReplacements, textPreparationWorkers: request.textPreparationWorkers)
-        try self.init(directory: directory, capture: capture)
+        try self.init(directory: directory, capture: capture, artwork: request.coverArtwork)
     }
-    public convenience init(reopening directory: URL) throws { try self.init(directory: directory, capture: nil) }
-    private init(directory: URL, capture: Manifest?) throws {
+    public convenience init(reopening directory: URL) throws { try self.init(directory: directory, capture: nil, artwork: [:]) }
+    private init(directory: URL, capture: Manifest?, artwork: [UUID: CoverArtwork]) throws {
         guard directory.isFileURL, directory.standardizedFileURL == directory.resolvingSymlinksInPath().standardizedFileURL else { throw SpeechFailure(.storage) }
-        if capture != nil { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
-        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let parent = directory.deletingLastPathComponent()
+        let staging = capture.map { _ in parent.appendingPathComponent(".capture-" + UUID().uuidString) }
+        if let staging {
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            guard mkdir(staging.path, 0o700) == 0 else { throw SpeechFailure(.storage) }
+        }
+        // An unpublished directory is invisible to interrupted-batch discovery.
+        defer { if let staging { try? FileManager.default.removeItem(at: staging) } }
+        let fd = open((staging ?? directory).path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw SpeechFailure(.storage) }
         do {
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o077 == 0,
                   flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw SpeechFailure(.storage) }
-            let manifest: Manifest
-            if let capture {
-                guard try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty else { throw SpeechFailure(.storage) }
-                manifest = capture
-            } else { manifest = try JSONDecoder().decode(Manifest.self, from: Self.read("batch.json", fd: fd, maximum: 16 * 1_024 * 1_024)) }
+            let manifest = try capture ?? JSONDecoder().decode(Manifest.self, from: Self.read("batch.json", fd: fd, maximum: 16 * 1_024 * 1_024))
+            let ids = Set(manifest.documents.map(\.id))
             guard CPUTextPreparation.validates(manifest.textPreparationWorkers ?? 1),
-                  manifest.version == 1, !manifest.documents.isEmpty, manifest.documents.count <= 1_000,
-                  Set(manifest.documents.map(\.id)).count == manifest.documents.count, manifest.settings.isValid,
-                  manifest.output.isFileURL, manifest.workspace.isFileURL,
-                  manifest.approved.isSubset(of: Set(manifest.documents.map(\.id))),
-                  manifest.covers.keys.allSatisfy({ id in manifest.documents.contains { $0.id == id } }),
+                  !ids.isEmpty, manifest.documents.count <= 1_000, ids.count == manifest.documents.count, manifest.settings.isValid,
+                  manifest.output.isFileURL, manifest.workspace.isFileURL, manifest.approved.isSubset(of: ids),
                   try PronunciationDictionary(entries: manifest.entries).fingerprint == manifest.pronunciationFingerprint else { throw SpeechFailure(.invalidInput) }
+            switch manifest.version {
+            case 1:
+                guard let covers = manifest.covers, manifest.coverDigests == nil,
+                      Set(covers.keys).isSubset(of: ids) else { throw SpeechFailure(.invalidInput) }
+                for data in covers.values { _ = try CoverArtwork(preparedData: data) }
+            case 2:
+                guard let digests = manifest.coverDigests, manifest.covers == nil, Set(digests.keys).isSubset(of: ids),
+                      digests.values.allSatisfy(Self.validDigest) else { throw SpeechFailure(.invalidInput) }
+            default: throw SpeechFailure(.invalidInput)
+            }
             for doc in manifest.documents {
                 guard doc.source.isFileURL, doc.canonicalSource.isFileURL, doc.destination.isFileURL,
                       doc.sourceProof.sha256.count == 64, doc.sourceProof.bytes >= 0 else { throw SpeechFailure(.invalidInput) }
             }
-            for data in manifest.covers.values { _ = try CoverArtwork(preparedData: data) }
-            if capture != nil { try Self.write(JSONEncoder().encode(manifest), name: "batch.json", fd: fd, replacing: false) }
+            if let staging {
+                var written = Set<String>()
+                for (id, cover) in artwork {
+                    try AudioWorkCheckpoint.check()
+                    guard let digest = manifest.coverDigests?[id] else { throw SpeechFailure(.storage) }
+                    if written.insert(digest).inserted {
+                        try Self.write(cover.data, name: Self.coverName(digest), fd: fd, replacing: false)
+                    }
+                }
+                try Self.write(JSONEncoder().encode(manifest), name: "batch.json", fd: fd, replacing: false)
+                try AudioWorkCheckpoint.check()
+                guard renamex_np(staging.path, directory.path, UInt32(RENAME_EXCL)) == 0 else { throw SpeechFailure(.storage) }
+            }
             self.directory = directory; saved = manifest; descriptor = fd
         } catch { close(fd); throw error }
     }
@@ -128,7 +155,17 @@ public final class LibroBatchRecovery: @unchecked Sendable {
                 forcePDFOCR: doc.forcePDFOCR ?? false),
                 destination: doc.destination, relativeOutput: doc.relativeOutput, replacesExisting: doc.replacesExisting)
         }
-        let covers = try saved.covers.filter { key, _ in remaining.contains { $0.id == key } }.mapValues { try CoverArtwork(preparedData: $0) }
+        var covers: [UUID: CoverArtwork] = [:], artworkByDigest: [String: CoverArtwork] = [:]
+        for document in remaining {
+            try AudioWorkCheckpoint.check()
+            if let digest = saved.coverDigests?[document.id] {
+                let cover = try artworkByDigest[digest] ?? readCover(digest)
+                artworkByDigest[digest] = cover
+                covers[document.id] = cover
+            } else if let data = saved.covers?[document.id] {
+                covers[document.id] = try CoverArtwork(preparedData: data)
+            }
+        }
         return BatchRequest(documents: documents, outputDirectory: saved.output, workspace: saved.workspace, settings: saved.settings,
             describeImages: saved.describeImages, outputFormat: saved.format, pronunciations: try .init(entries: saved.entries),
             coverArtwork: covers, narrationOptions: saved.options, id: saved.id,
@@ -146,13 +183,22 @@ public final class LibroBatchRecovery: @unchecked Sendable {
         for (actual, wanted) in zip(request.documents, expected.documents) {
             guard actual.input == wanted.input, actual.destination == wanted.destination, actual.relativeOutput == wanted.relativeOutput,
                   actual.replacesExisting == wanted.replacesExisting else { throw SpeechFailure(.invalidInput) }
-            try validateSourceAndDestination(document: actual.id)
         }
+        try validateSources(in: request)
+    }
+    /// Build and validate together so opening a batch hashes completed outputs once.
+    public func validatedResumeRequest() throws -> BatchRequest {
+        let request = try resumeRequest()
+        try validateSources(in: request)
+        return request
+    }
+    private func validateSources(in request: BatchRequest) throws {
+        for document in request.documents { try validateSourceAndDestination(document: document.id) }
     }
     public func validateSourceAndDestination(document id: UUID) throws {
         guard let doc = saved.documents.first(where: { $0.id == id }),
               try OutputPaths.resolved(doc.source) == doc.canonicalSource,
-              try Self.proof(doc.source) == doc.sourceProof else { throw SpeechFailure(.invalidInput) }
+              try Self.sourceProof(doc.source, kind: doc.kind) == doc.sourceProof else { throw SpeechFailure(.invalidInput) }
         if let destination = doc.destinationProof {
             guard try Self.proof(doc.destination) == destination else { throw SpeechFailure(.storage) }
         } else if FileManager.default.fileExists(atPath: doc.destination.path) { throw SpeechFailure(.storage) }
@@ -167,7 +213,9 @@ public final class LibroBatchRecovery: @unchecked Sendable {
             guard plan == nil || journal.request.plan == plan else { throw SpeechFailure(.invalidInput) }
         } else {
             guard let plan else { return nil }
-            let cover = try saved.covers[id].map { try CoverArtwork(preparedData: $0) }
+            let cover: CoverArtwork?
+            if let digest = saved.coverDigests?[id] { cover = try readCover(digest) }
+            else { cover = try saved.covers?[id].map { try CoverArtwork(preparedData: $0) } }
             journal = try SpeechRenderJournal(directory: path, request: .init(identity: .init(batch: saved.id, job: id), plan: plan,
                 destination: doc.destination, format: saved.format, replaceExisting: saved.approved.contains(id),
                 sourceFingerprint: doc.sourceProof.sha256, documentOrder: saved.documents.map(\.id), coverArtwork: cover))
@@ -176,7 +224,7 @@ public final class LibroBatchRecovery: @unchecked Sendable {
               journal.request.plan.settings == saved.settings, journal.request.sourceFingerprint == doc.sourceProof.sha256,
               journal.request.destination == doc.destination, journal.request.format == saved.format,
               journal.request.replaceExisting == saved.approved.contains(id), journal.request.documentOrder == saved.documents.map(\.id),
-              journal.request.artworkDigest == saved.covers[id].map({ SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }),
+              journal.request.artworkDigest == (saved.coverDigests?[id] ?? saved.covers?[id].map(Self.digest)),
               journal.request.explicitGap == nil else { throw SpeechFailure(.invalidInput) }
         return journal
     }
@@ -231,6 +279,36 @@ public final class LibroBatchRecovery: @unchecked Sendable {
             guard Set(order).count == order.count, Set(order).isSubset(of: Set(saved.documents.map(\.id))) else { throw SpeechFailure(.storage) }
             return value
         }
+    }
+    private static func coverName(_ digest: String) -> String { "cover-" + digest + ".jpg" }
+    private static func validDigest(_ digest: String) -> Bool {
+        digest.utf8.count == 64 && digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+    private func readCover(_ digest: String) throws -> CoverArtwork {
+        let data = try Self.read(Self.coverName(digest), fd: descriptor, maximum: CoverArtwork.maximumStoredBytes)
+        guard Self.digest(data) == digest else { throw SpeechFailure(.storage) }
+        return try CoverArtwork(preparedData: data)
+    }
+    private static func sourceProof(_ source: URL, kind: DocumentKind) throws -> FileProof {
+        let canonical = try OutputPaths.resolved(source)
+        var before = stat()
+        guard lstat(canonical.path, &before) == 0 else { throw SpeechFailure(.storage) }
+        guard kind == .epub, before.st_mode & S_IFMT == S_IFDIR else { return try proof(source) }
+        let data = try DocumentReader.unpackedEPUBData(at: canonical)
+        var hash = SHA256()
+        for start in stride(from: 0, to: data.count, by: 1_024 * 1_024) {
+            try AudioWorkCheckpoint.check()
+            hash.update(data: data[start..<min(data.count, start + 1_024 * 1_024)])
+        }
+        var after = stat()
+        guard lstat(canonical.path, &after) == 0, before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec, before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec, before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec else { throw SpeechFailure(.storage) }
+        return .init(bytes: Int64(data.count), device: UInt64(UInt32(bitPattern: after.st_dev)), inode: UInt64(after.st_ino),
+                     sha256: hash.finalize().map { String(format: "%02x", $0) }.joined(), unpackedEPUB: true)
     }
     private static func proof(_ file: URL, cancellable: Bool = true) throws -> FileProof {
         let canonical = try OutputPaths.resolved(file), fd = open(canonical.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)

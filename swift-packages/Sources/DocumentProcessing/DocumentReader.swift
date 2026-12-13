@@ -4,6 +4,16 @@ import AppKit
 import PDFKit
 
 public enum DocumentReader {
+    /// Canonical package bytes for recovery proofs. Uses the same bounded
+    /// resource traversal and deterministic ordering as semantic intake.
+    public static func unpackedEPUBData(at directory: URL) throws -> Data {
+        guard directory.pathExtension.lowercased() == "epub",
+              try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw EPUBReadError.malformed
+        }
+        return try EPUBContainer.data(at: directory)
+    }
+
     public static func readSemantic(_ document: InputDocument, describeImages: Bool = false,
                                     recognize: PDFDocumentExtractor.Recognition? = nil,
                                     pdfPreview: PDFDocumentExtractor.Preview? = nil,

@@ -45,8 +45,11 @@ Damaged local bytes do not displace a verified server copy. A verified local cop
 can replace an undecodable server artifact. Transport or permission failures are
 not evidence of damaged audio and never authorize replacement.
 
-A winning local copy that shares the server GUID gets a new opaque file identity:
-its complete bytes are uploaded and verified before feed membership switches.
+A winning local copy that shares the server GUID gets a new opaque file identity.
+Reconciliation stages the local replacement during adoption and keeps a receipt
+until the audio file and the library row agree. A later reconciliation can clean
+up an interrupted adoption. The complete bytes are uploaded and verified before
+feed membership switches.
 The losing server file is preserved, not deleted. A winning server copy restores
 history and removes matched queue work without TTS or media PUT. Known uploads
 interrupted before feed publication are reused when verified, then added to the

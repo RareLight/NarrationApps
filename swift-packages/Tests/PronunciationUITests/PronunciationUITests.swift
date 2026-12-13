@@ -41,6 +41,18 @@ import ProcessingPipeline
         await fulfillment(of: [began], timeout: 2); XCTAssertTrue(preview.hasOwnedWork)
         await preview.stopAndWait(); await fulfillment(of: [ended], timeout: 2); XCTAssertFalse(preview.hasOwnedWork)
     }
+    func testReviewCancelledBeforeItStartsClearsOwnership() async {
+        let preview = PronunciationPreview()
+        preview.performReview { XCTFail("Cancelled review started") }
+        XCTAssertTrue(preview.hasOwnedWork)
+        await preview.stopAndWait()
+        XCTAssertFalse(preview.hasOwnedWork)
+        let restarted = expectation(description: "Another review can start")
+        preview.performReview { restarted.fulfill() }
+        await fulfillment(of: [restarted], timeout: 2)
+        await preview.stopAndWait()
+        XCTAssertFalse(preview.hasOwnedWork)
+    }
     private func root() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

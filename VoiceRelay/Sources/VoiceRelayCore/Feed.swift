@@ -49,7 +49,8 @@ enum RSS {
             if let notes = episode.showNotes {
                 encoded = true
                 html = ShowNotesText.html(summary: notes.summary, sourceTitle: episode.sourceName ?? source?.host,
-                    sourceURL: source?.absoluteString, chapters: (episode.chapters ?? []).map { ($0.title, $0.startTime) }, links: notes.links)
+                    sourceURL: source?.absoluteString, chapters: (episode.chapters ?? []).map { ($0.title, $0.startTime) },
+                    links: notes.links, imageLinkURLs: notes.imageLinkURLs ?? [])
             } else {
                 html = episode.recoveredShowNotesHTML
                 encoded = episode.recoveredShowNotesHasEncoded == true

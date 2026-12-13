@@ -352,6 +352,56 @@ private func recoveryLocalFile(_ episode: Episode, duration: Double, storage: Ma
     #expect(!String(decoding: feed, as: UTF8.self).contains(original.id))
 }
 
+@Test func serverRecoveryStaleReplacementDoesNotCreateAnAudioCopy() async throws {
+    let (root, storage) = try recoveryStorage()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let settings = recoverySettings(), coordinator = FixtureCoordinator()
+    let original = try recoveryLocalFile(recoverySeed(storage: storage), duration: 40, storage: storage)
+    let path = "/podcast/audio/\(original.id).m4a"
+    let transport = RecoveryTransport(["/podcast/feed.xml": try recoveryFeed(original, settings: settings),
+        path: Data("other-data".utf8)])
+    let before = try FileManager.default.contentsOfDirectory(atPath: original.settings.audio.path)
+    let report = try await coordinator.inspectServerAudio(storage: storage, settings: settings,
+        credential: RecoveryCredentials(), transport: transport)
+    #expect(report.updates.first?.replacementSourceID == original.id)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: original.settings.audio.path) == before)
+    do {
+        let store = try NativeStore(url: storage.profile.database)
+        var updated = original; updated.title = "Edited after inspection"
+        try store.save(updated)
+    }
+    try await coordinator.applyServerAudioRecovery(report, storage: storage, settings: settings)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: original.settings.audio.path) == before)
+    #expect(try Files.hash(original.settings.audio.appendingPathComponent(original.id + ".m4a")) == original.audioHash)
+}
+
+@Test func serverRecoverySettlesInterruptedReplacementWithoutRemovingOtherAudio() async throws {
+    let (root, storage) = try recoveryStorage()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let settings = recoverySettings(), coordinator = FixtureCoordinator()
+    let original = try recoveryLocalFile(recoverySeed(storage: storage), duration: 40, storage: storage)
+    let transport = RecoveryTransport(["/podcast/feed.xml": try recoveryFeed(original, settings: settings),
+        "/podcast/audio/\(original.id).m4a": Data("other-data".utf8)])
+    let report = try await coordinator.inspectServerAudio(storage: storage, settings: settings,
+        credential: RecoveryCredentials(), transport: transport)
+    let update = try #require(report.updates.first)
+    let staged = try RecoveryAudioReplacement.prepare(update, original: original, stateRoot: storage.stateRoot)
+    try staged.publish()
+    #expect(FileManager.default.fileExists(atPath: staged.destination.path))
+    let store = try NativeStore(url: storage.profile.database)
+    try RecoveryAudioReplacement.settle(stateRoot: storage.stateRoot, store: store)
+    #expect(!FileManager.default.fileExists(atPath: staged.destination.path))
+    #expect(!FileManager.default.fileExists(atPath: staged.staging.path))
+    #expect(try Files.hash(original.settings.audio.appendingPathComponent(original.id + ".m4a")) == original.audioHash)
+
+    let preparedAgain = try RecoveryAudioReplacement.prepare(update, original: original, stateRoot: storage.stateRoot)
+    let unexpected = Data("Other recording".utf8)
+    try unexpected.write(to: preparedAgain.destination)
+    #expect(throws: RelayError.self) { try preparedAgain.publish() }
+    try RecoveryAudioReplacement.settle(stateRoot: storage.stateRoot, store: store)
+    #expect(try Data(contentsOf: preparedAgain.destination) == unexpected)
+}
+
 @Test func serverRecoveryCorruptServerUsesValidLocalWithoutDeletingDamagedBytes() async throws {
     let (root, storage) = try recoveryStorage(); defer { try? FileManager.default.removeItem(at: root) }
     let settings = recoverySettings(), coordinator = FixtureCoordinator()

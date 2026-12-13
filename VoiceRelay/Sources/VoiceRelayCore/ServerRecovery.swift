@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 #if canImport(FoundationXML)
 import FoundationXML
@@ -41,6 +42,106 @@ struct RecoveryUpdate: Sendable {
     let previousID: String?
     let sourceKey: String
     let episode: Episode
+    var replacementSourceID: String? = nil
+}
+
+/// Coordinates an exclusive audio rename with adoption in SQLite. A receipt
+/// remains until both the file and the durable episode row can be reconciled.
+struct RecoveryAudioReplacement: Codable {
+    static let storageFailure = RelayError.storage("Cannot stage or settle a replacement recording. The original audio is preserved.")
+    let id: UUID
+    let audioDirectory: URL
+    let sha256: String
+    var identity: Identity?
+
+    struct Identity: Codable, Equatable {
+        let device: Int32
+        let inode: UInt64
+        init?(_ file: URL) {
+            var info = stat()
+            guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_uid == getuid() else { return nil }
+            device = info.st_dev
+            inode = UInt64(info.st_ino)
+        }
+    }
+
+    var episodeID: String { id.uuidString.lowercased() }
+    var staging: URL { audioDirectory.appendingPathComponent(".server-replacement-" + episodeID) }
+    var destination: URL { audioDirectory.appendingPathComponent(episodeID + ".m4a") }
+
+    static func receiptDirectory(in stateRoot: URL) -> URL { stateRoot.appendingPathComponent("server-replacement-receipts") }
+    func receipt(in stateRoot: URL) -> URL { Self.receiptDirectory(in: stateRoot).appendingPathComponent(episodeID + ".json") }
+
+    static func prepare(_ update: RecoveryUpdate, original: Episode, stateRoot: URL) throws -> Self {
+        guard let id = UUID(uuidString: update.episode.id), original.id == update.replacementSourceID,
+              let hash = update.episode.audioHash, hash == original.audioHash,
+              let length = update.episode.info?.byteLength else { throw RecoveryAudioReplacement.storageFailure }
+        let audio = original.settings.audio.standardizedFileURL.resolvingSymlinksInPath()
+        let source = audio.appendingPathComponent(original.id + ".m4a")
+        guard original.settings.audio == update.episode.settings.audio,
+              Identity(source) != nil else { throw RecoveryAudioReplacement.storageFailure }
+        var value = Self(id: id, audioDirectory: audio, sha256: hash)
+        let receipts = receiptDirectory(in: stateRoot)
+        try Files.directory(receipts)
+        guard !Files.hasSymlink(receipts, below: stateRoot),
+              !FileManager.default.fileExists(atPath: value.receipt(in: stateRoot).path),
+              !FileManager.default.fileExists(atPath: value.staging.path) else { throw RecoveryAudioReplacement.storageFailure }
+        try Files.write(Files.json(value), to: value.receipt(in: stateRoot))
+        guard mkdir(value.staging.path, 0o700) == 0 else { throw RecoveryAudioReplacement.storageFailure }
+        let staged = value.staging.appendingPathComponent("audio.m4a")
+        try Files.copy(source, to: staged)
+        guard try Files.hash(staged) == hash, try staged.resourceValues(forKeys: [.fileSizeKey]).fileSize == Int(exactly: length),
+              let identity = Identity(staged) else { throw RecoveryAudioReplacement.storageFailure }
+        value.identity = identity
+        try Files.write(Files.json(value), to: value.receipt(in: stateRoot))
+        return value
+    }
+
+    func publish() throws {
+        let staged = staging.appendingPathComponent("audio.m4a")
+        guard let identity, Identity(staged) == identity,
+              renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw RecoveryAudioReplacement.storageFailure
+        }
+        try Files.syncDirectory(audioDirectory)
+        try Files.syncDirectory(staging)
+    }
+
+    static func settle(stateRoot: URL, store: NativeStore) throws {
+        let receipts = receiptDirectory(in: stateRoot)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: receipts.path) else { return }
+        guard !Files.hasSymlink(receipts, below: stateRoot) else { throw RecoveryAudioReplacement.storageFailure }
+        for receipt in try fm.contentsOfDirectory(at: receipts, includingPropertiesForKeys: nil) {
+            guard let id = UUID(uuidString: receipt.deletingPathExtension().lastPathComponent), receipt.pathExtension == "json",
+                  !Files.hasSymlink(receipt, below: receipts), let length = try? receipt.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  (1...16_384).contains(length),
+                  let value = try? JSONDecoder().decode(Self.self, from: Data(contentsOf: receipt)), value.id == id,
+                  ServerRecoveryIdentity.validHash(value.sha256), value.audioDirectory.isFileURL,
+                  value.audioDirectory.path == value.audioDirectory.standardizedFileURL.resolvingSymlinksInPath().path else { continue }
+            let raw = try store.query("SELECT record FROM episodes WHERE id=?", [value.episodeID]).first?.first
+            if let raw {
+                // A committed episode owns the final file.
+                let episode = try JSONDecoder().decode(Episode.self, from: Data(raw.utf8))
+                guard episode.settings.audio.standardizedFileURL.resolvingSymlinksInPath().path == value.audioDirectory.path else { continue }
+            }
+            guard (try? value.audioDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            if raw == nil, let identity = value.identity, Identity(value.destination) == identity,
+               try Files.hash(value.destination) == value.sha256, Identity(value.destination) == identity {
+                try fm.removeItem(at: value.destination)
+            }
+            var stageInfo = stat()
+            if lstat(value.staging.path, &stageInfo) == 0 {
+                guard stageInfo.st_uid == getuid(), stageInfo.st_mode & S_IFMT == S_IFDIR,
+                      stageInfo.st_mode & 0o077 == 0 else { continue }
+                try fm.removeItem(at: value.staging)
+            } else if errno != ENOENT { continue }
+            try Files.syncDirectory(value.audioDirectory)
+            try fm.removeItem(at: receipt)
+            try Files.syncDirectory(receipts)
+        }
+    }
 }
 
 struct ServerFeedItem: Sendable {
@@ -378,7 +479,7 @@ extension FixtureCoordinator {
                 } catch is InvalidServerAudio {
                     guard let local, let valid = try await validatedLocalCopy(local, storage: storage) else { throw InvalidServerAudio() }
                     let winner = try Self.pendingReplacement(local, info: valid, conflictingID: item.id, settings: settings)
-                    updates.append(RecoveryUpdate(previousID: local.id, sourceKey: sourceKey, episode: winner))
+                    updates.append(RecoveryUpdate(previousID: local.id, sourceKey: sourceKey, episode: winner, replacementSourceID: winner.id == local.id ? nil : local.id))
                     proofs.removeValue(forKey: item.id)
                     debugLog?.record(.reconciliation(.localPreferred)); continue
                 }
@@ -408,7 +509,7 @@ extension FixtureCoordinator {
                    let info = try await validatedLocalCopy(local, storage: storage),
                    info.duration > proof.info.duration + max(0.5, proof.info.duration * 0.001) {
                     let winner = try Self.pendingReplacement(local, info: info, conflictingID: item.id, settings: settings)
-                    updates.append(RecoveryUpdate(previousID: local.id, sourceKey: sourceKey, episode: winner))
+                    updates.append(RecoveryUpdate(previousID: local.id, sourceKey: sourceKey, episode: winner, replacementSourceID: winner.id == local.id ? nil : local.id))
                     debugLog?.record(.reconciliation(.localPreferred)); continue
                 }
                 let entry = entries[sourceKey]
@@ -464,7 +565,7 @@ extension FixtureCoordinator {
                 catch is InvalidServerAudio {
                     guard let info = try await validatedLocalCopy(episode, storage: storage) else { throw InvalidServerAudio() }
                     let replacement = try Self.pendingReplacement(episode, info: info, conflictingID: episode.id, settings: settings)
-                    updates.append(RecoveryUpdate(previousID: episode.id, sourceKey: key, episode: replacement))
+                    updates.append(RecoveryUpdate(previousID: episode.id, sourceKey: key, episode: replacement, replacementSourceID: episode.id))
                     proofs.removeValue(forKey: episode.id); continue
                 }
                 guard let proof else {
@@ -480,7 +581,7 @@ extension FixtureCoordinator {
                    let info = try await validatedLocalCopy(episode, storage: storage),
                    info.duration > proof.info.duration + max(0.5, proof.info.duration * 0.001) {
                     let replacement = try Self.pendingReplacement(episode, info: info, conflictingID: episode.id, settings: settings)
-                    updates.append(RecoveryUpdate(previousID: episode.id, sourceKey: key, episode: replacement)); continue
+                    updates.append(RecoveryUpdate(previousID: episode.id, sourceKey: key, episode: replacement, replacementSourceID: episode.id)); continue
                 }
                 if episode.audioHash != proof.hash { episode.transcript = nil; episode.transcriptReferences = nil }
                 episode.audioHash = proof.hash; episode.encodedHash = proof.hash; episode.info = proof.info
@@ -536,10 +637,7 @@ extension FixtureCoordinator {
     private static func pendingReplacement(_ local: Episode, info: AudioInfo, conflictingID: String, settings: DeliverySettings) throws -> Episode {
         var winner = local
         if local.id == conflictingID {
-            let replacementID = UUID().uuidString.lowercased()
-            let source = local.settings.audio.appendingPathComponent(local.id + ".m4a")
-            try FileManager.default.copyItem(at: source, to: local.settings.audio.appendingPathComponent(replacementID + ".m4a"))
-            winner = try reidentified(local, id: replacementID)
+            winner = try reidentified(local, id: UUID().uuidString.lowercased())
         }
         winner.info = info; winner.audioFinalizationComplete = true
         winner.delivery = DeliveryState(status: .pending, remotePath: settings.remoteMediaPath(winner.id))
@@ -587,6 +685,24 @@ extension FixtureCoordinator {
         let database = try ManagedSpeechStorage.prepareLibrary(stateRoot: storage.stateRoot)
         let lease = try PipelineLease(database: database); defer { lease.release() }
         let store = try NativeStore(url: database)
+        try RecoveryAudioReplacement.settle(stateRoot: storage.stateRoot, store: store)
+        defer {
+            do { try RecoveryAudioReplacement.settle(stateRoot: storage.stateRoot, store: store) }
+            catch { debugLog?.recordFailure(error) } // The receipt remains for the next recovery.
+        }
+        var staged: [String: RecoveryAudioReplacement] = [:]
+        for update in report.updates {
+            try Task.checkCancellation()
+            guard let old = update.replacementSourceID,
+                  let raw = try store.query("SELECT record FROM episodes WHERE id=? AND source_key=?", [old, update.sourceKey]).first?.first,
+                  report.expectedRecords[old] == Files.hash(Data(raw.utf8)),
+                  let original = try? JSONDecoder().decode(Episode.self, from: Data(raw.utf8)),
+                  original.stage == .published, original.manualAudioDeletionRequested != true else { continue }
+            do {
+                staged[update.episode.id] = try RecoveryAudioReplacement.prepare(update, original: original, stateRoot: storage.stateRoot)
+            } catch is CancellationError { throw CancellationError() }
+            catch { debugLog?.recordFailure(error) }
+        }
         var applyIssues = report.issues
         var blocked = report.blockedIDs
         var preserved = report.preservedItems
@@ -609,6 +725,10 @@ extension FixtureCoordinator {
                     guard existing?.first == old, existing?.last.map({ Files.hash(Data($0.utf8)) }) == expected else {
                         throw RelayError.storage("An article changed during reconciliation; it will be checked again.")
                     }
+                }
+                if update.replacementSourceID != nil {
+                    guard let replacement = staged[episode.id] else { throw RecoveryAudioReplacement.storageFailure }
+                    try replacement.publish()
                 }
                 if let old = update.previousID ?? existing?.first {
                     if old != episode.id {
@@ -633,7 +753,8 @@ extension FixtureCoordinator {
                     try store.execute("ROLLBACK TO server_item"); try store.execute("RELEASE server_item")
                     blocked.insert(update.episode.id)
                     if let old = update.previousID { blocked.insert(old) }
-                    preserved += report.rawItems[update.episode.id] ?? []
+                    let serverID = update.replacementSourceID ?? update.episode.id
+                    preserved += report.rawItems[serverID] ?? []
                     applyIssues.append("One local reconciliation record failed; other items were retained.")
                 }
             }
@@ -650,6 +771,7 @@ extension FixtureCoordinator {
                 try store.execute("UPDATE episodes SET record=? WHERE id=?", [String(decoding: try Files.json(episode), as: UTF8.self), episode.id])
             }
             if changedRecords { try store.execute("UPDATE feed_status SET pending=1 WHERE singleton=1") }
+            try Task.checkCancellation()
             try store.execute("COMMIT")
         } catch { try? store.execute("ROLLBACK"); throw error }
         var ledger = try DeliveryLedger.load(stateRoot: storage.stateRoot)

@@ -7,6 +7,18 @@ history only - they are not release or distribution acceptance.
 
 ## Unreleased
 
+- Libro can start and resume batches containing unpacked EPUB folders. Batch
+  recovery stores captured cover images separately and verifies them on resume.
+- Libro and VoiceRelay can reopen narration review after cancellation, browse
+  older retained takes, and report damaged entries individually. Oversized
+  pronunciation edits leave the previous saved dictionary active.
+- PDF chapter selection indexes narrated blocks by page. Libro keeps chapters
+  beneath missing outline levels.
+- VoiceRelay stages local replacement audio during server reconciliation and
+  recovers unfinished adoptions without changing the original recording.
+
+- VoiceRelay numbers direct image links in RSS show notes, with each label linked
+  to its original image.
 - Libro adopts calendar version `2026.11.1`. Both apps track their own monthly
   release cycle in `Version.xcconfig` and stamp build numbers from Git history.
 - VoiceRelay uses one Articles list with automatic preparation, narration status

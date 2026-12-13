@@ -1418,9 +1418,7 @@ extension IntakeModel {
                 defer { recoveryBusy = false }
                 do {
                     let request = try await SpeechCPUContext.run(cpu) {
-                        let request = try recovery.resumeRequest()
-                        if !request.documents.isEmpty { try recovery.validateBinding(request) }
-                        return request
+                        try recovery.validatedResumeRequest()
                     }
                     guard !request.documents.isEmpty else { recoveryStatus = "All documents are complete. Discard may remove the private recovery record; completed audio stays in place."; return }
                     openedRecovery = recovery; recoveredRequest = request

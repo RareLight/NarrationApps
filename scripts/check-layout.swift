@@ -43,7 +43,7 @@ for project in projects {
     require(sharedCount == 2, "Both shared package references must resolve under swift-packages")
 }
 // Generate App Info sandbox input manifest: recursive inputs must be enabled,
-// the whole repository root must not be a phase input, and every tracked
+// the whole repository root must not be a phase input, and every existing tracked
 // immediate child of each GUI SRCROOT must be declared so git status can read
 // the maintained worktree without build outputs entering the grant.
 let phaseAppRoots: [String: String] = [
@@ -63,17 +63,23 @@ for (project, appRoot) in phaseAppRoots {
     require(inputs.contains("$(NARRATION_REPOSITORY_ROOT)/.git"), "Git metadata input missing")
     let ls = Process()
     ls.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-    ls.arguments = ["-C", root.path, "ls-files", "--", appRoot + "/"]
+    ls.arguments = ["-C", root.path, "ls-files", "-z", "--", appRoot + "/"]
     let out = Pipe(); ls.standardOutput = out; ls.standardError = FileHandle.nullDevice
     try ls.run()
     let listing = out.fileHandleForReading.readDataToEndOfFile()
     ls.waitUntilExit()
     require(ls.terminationStatus == 0, "git ls-files failed for \(appRoot)")
-    let children = Set(String(decoding: listing, as: UTF8.self)
-        .split(separator: "\n").compactMap { line in
-            let rest = line.dropFirst(appRoot.count + 1)
-            return rest.contains("/") ? String(rest.prefix(while: { $0 != "/" })) : String(rest) })
-    for child in children { require(inputs.contains("$(SRCROOT)/\(child)"), "undeclared source input \(appRoot)/\(child)") }
+    // Git lists unstaged removals until the index is updated.
+    let children = Set(String(decoding: listing, as: UTF8.self).split(separator: "\0").compactMap { entry -> String? in
+        let path = root.appendingPathComponent(String(entry)).path
+        guard manager.fileExists(atPath: path) || (try? manager.destinationOfSymbolicLink(atPath: path)) != nil else {
+            return nil
+        }
+        return String(entry.dropFirst(appRoot.count + 1).prefix(while: { $0 != "/" }))
+    })
+    for child in children {
+        require(inputs.contains("$(SRCROOT)/\(child)"), "undeclared source input \(appRoot)/\(child)")
+    }
     let configs = objects.values.filter { $0["isa"] as? String == "XCBuildConfiguration" }
         .compactMap { $0["buildSettings"] as? [String: Any] }
         .filter { $0["MARKETING_VERSION"] != nil && $0["NARRATION_REPOSITORY_ROOT"] != nil }

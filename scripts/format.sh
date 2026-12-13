@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+configuration="$root/scripts/swift-format.json"
 mode="${1:-lint}"
 scope="${2:-all}"
 [[ $# -le 2 && ( "$mode" == lint || "$mode" == apply ) ]] || {
@@ -13,7 +14,6 @@ case "$scope" in
     *) echo 'Unknown formatting scope.' >&2; exit 2 ;;
 esac
 for repository in "${repositories[@]}"; do
-    cmp "$root/.devin/swift-format.json" "$repository/.devin/swift-format.json"
     files=()
     while IFS= read -r file; do
         [[ -n "$file" ]] || continue
@@ -24,11 +24,11 @@ for repository in "${repositories[@]}"; do
                 files+=("$repository/$file") ;;
             *) echo 'Format paths must name maintained Swift source.' >&2; exit 2 ;;
         esac
-    done < "$repository/.devin/format-files.txt"
+    done < "$repository/scripts/format-files.txt"
     [[ ${#files[@]} -gt 0 ]] || { echo 'Empty formatting baseline.' >&2; exit 2; }
     if [[ "$mode" == lint ]]; then
-        xcrun swift format lint --strict --configuration "$repository/.devin/swift-format.json" "${files[@]}"
+        xcrun swift format lint --strict --configuration "$configuration" "${files[@]}"
     else
-        xcrun swift format format --in-place --configuration "$repository/.devin/swift-format.json" "${files[@]}"
+        xcrun swift format format --in-place --configuration "$configuration" "${files[@]}"
     fi
 done

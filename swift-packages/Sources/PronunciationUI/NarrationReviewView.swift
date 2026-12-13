@@ -14,6 +14,10 @@ struct NarrationReviewView: View {
     let beforeWork: @MainActor () -> Void
     let store = NarrationReviewStore()
     @State private var records: [NarrationReviewStore.Summary] = []
+    @State private var page = 0
+    @State private var unavailable = 0
+    private let pageSize = 100
+    private var lastPage: Int { max(0, (records.count - 1) / pageSize) }
     @State private var selected: UUID?
     @State private var record: NarrationReviewStore.Record?
     @State private var passage = 0
@@ -29,10 +33,17 @@ struct NarrationReviewView: View {
             if !records.isEmpty {
                 Picker("Recording", selection: $selected) {
                     Text("Choose a recording").tag(UUID?.none)
-                    ForEach(records) { item in
+                    ForEach(records.dropFirst(page * pageSize).prefix(pageSize)) { item in
                         Text(item.created.formatted(date: .abbreviated, time: .shortened) + " · \(item.passages) passages" + (item.complete ? "" : " · incomplete")).tag(Optional(item.id))
                     }
                 }.disabled(preview.hasOwnedWork)
+                if lastPage > 0 {
+                    HStack {
+                        Button("Previous recordings") { selected = nil; page -= 1 }.disabled(page == 0)
+                        Text("Page \(page + 1) of \(lastPage + 1)").monospacedDigit()
+                        Button("More recordings") { selected = nil; page += 1 }.disabled(page == lastPage)
+                    }.disabled(preview.hasOwnedWork)
+                }
                 if let record {
                     Picker("Passage", selection: $passage) {
                         ForEach(record.plan.utterances.indices, id: \.self) { Text("\($0 + 1)").tag($0) }
@@ -63,6 +74,7 @@ struct NarrationReviewView: View {
                 }
             } else { Text("Enable “Keep chunks for narration review” in model details before generating new audio.").foregroundStyle(.secondary) }
             if preview.hasOwnedWork { Button("Stop review") { preview.stop() } }
+            if unavailable > 0 { Text("\(unavailable) retained recordings could not be listed. Their files were kept.").foregroundStyle(.secondary) }
             if let message { Text(message).foregroundStyle(.secondary) }
             if let error { Text(error).foregroundStyle(.red) }
         }
@@ -77,11 +89,20 @@ struct NarrationReviewView: View {
         }
         .onDisappear { preview.stop() }
     }
-    private func reload() async {
+    private func reload(select requested: UUID? = nil) async {
         preparing = true; defer { preparing = false }
         do {
-            let loaded = try await performCPU { try store.records() }
-            try Task.checkCancellation(); records = loaded
+            let loaded = try await performCPU { try store.listing() }
+            try Task.checkCancellation()
+            records = loaded.records
+            unavailable = loaded.unavailableCount
+            if let id = requested ?? selected, let index = records.firstIndex(where: { $0.id == id }) {
+                page = index / pageSize
+                selected = id
+            } else {
+                selected = nil
+                page = min(page, lastPage)
+            }
         }
         catch is CancellationError {}
         catch { self.error = error.localizedDescription }
@@ -160,7 +181,7 @@ struct NarrationReviewView: View {
                     configuration: configuration.workerConfiguration, workspace: configuration.workspace, splitAtSentences: replan, pronunciations: dictionary, cpuWork: configuration.cpuWork)
             }
             let id = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-            try Task.checkCancellation(); await reload(); selected = id
+            try Task.checkCancellation(); await reload(select: id)
             message = "New take retained. Original recording and published episodes are unchanged."
         }
     }
@@ -172,7 +193,7 @@ struct NarrationReviewView: View {
                     configuration: configuration.workerConfiguration, workspace: configuration.workspace, cpuWork: configuration.cpuWork)
             }
             let id = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-            try Task.checkCancellation(); await reload(); selected = id
+            try Task.checkCancellation(); await reload(select: id)
             message = "Completed a new private take. Verified existing passages and original recordings are unchanged."
         }
     }

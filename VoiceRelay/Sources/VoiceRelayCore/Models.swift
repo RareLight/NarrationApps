@@ -37,6 +37,7 @@ public struct SemanticArticle: Codable, Sendable, Equatable {
     public var archivedCopy: ArchivedArticleCopy? = nil
     public var outline: [NarrationCore.DocumentOutlineEntry]? = nil
     public var links: [DocumentSourceLink]? = nil
+    public var imageLinkURLs: [URL]? = nil
     public var summary: String? = nil
     public var summaryAttempted: Bool? = nil
 }

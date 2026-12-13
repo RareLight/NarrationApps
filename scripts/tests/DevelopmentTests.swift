@@ -54,6 +54,32 @@ enum DevelopmentTests {
             guard result.status == 0 else { throw ToolError(result.output) }
             return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        let layout = fixture.appendingPathComponent("layout-inputs")
+        for path in [
+            "scripts/check-layout.swift", "NarrationApps.xcworkspace/contents.xcworkspacedata",
+            "NarrationApps.xcworkspace/xcshareddata/xcschemes/Build Both Apps.xcscheme",
+            "Libro/macos/Libro/Libro.xcodeproj/project.pbxproj", "Libro/macos/LibroCore/Package.swift",
+            "VoiceRelay/VoiceRelay.xcodeproj/project.pbxproj", "VoiceRelay/Package.swift",
+            "swift-packages/Package.swift", "swift-packages/AppPresentation/Package.swift",
+            "Libro/AGENTS.md", "VoiceRelay/AGENTS.md",
+        ] {
+            let target = layout.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: source.appendingPathComponent(path), to: target)
+        }
+        _ = try checkedGit(layout, ["init", "-q"])
+        let retiredInput = layout.appendingPathComponent("VoiceRelay/retired-tooling/format-files.txt")
+        try FileManager.default.createDirectory(at: retiredInput.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: retiredInput)
+        _ = try checkedGit(layout, ["add", "--", "."])
+        let checkLayout = Command(executable: "/usr/bin/swift", arguments: ["scripts/check-layout.swift"], directory: layout)
+        let undeclared = try capture(checkLayout)
+        try expect(undeclared.status != 0 && undeclared.output.contains("undeclared source input VoiceRelay/retired-tooling"),
+            "existing tracked app entries require a build-phase input")
+        try FileManager.default.removeItem(at: retiredInput)
+        let removed = try capture(checkLayout)
+        try expect(removed.status == 0, "an unstaged removal can retire a build-phase input: \(removed.output)")
+
         _ = try checkedGit(seed, ["init", "-q"])
         try Data("authored synthetic fixture\n".utf8).write(to: seed.appendingPathComponent("fixture"))
         _ = try checkedGit(seed, ["add", "fixture"])

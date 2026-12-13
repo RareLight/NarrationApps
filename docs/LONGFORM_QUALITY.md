@@ -96,6 +96,9 @@ previously checkpointed VoiceRelay chunks are not implicitly copied into it.
 A failed retention can therefore leave a recording unavailable for complete export.
 
 In Pronunciation Settings, expand **Review retained narration** and load the list.
+Recordings appear newest first. Use **Previous recordings** and **More recordings**
+to browse pages. If some records cannot be listed, the view reports the count
+and keeps their files while showing the available recordings.
 Choose a recording/passage to play it or inspect basic duration, silence and exact
 repetition flags. These read-only screens never trim, normalize, crossfade or apply
 gain. A flag asks for listening; an unflagged passage is not proof of correct speech.

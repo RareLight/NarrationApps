@@ -375,7 +375,6 @@
 				"$(NARRATION_INFO_PLIST_TEMPLATE)",
 				"$(NARRATION_REPOSITORY_ROOT)/Version.xcconfig",
 				"$(NARRATION_REPOSITORY_ROOT)/.git",
-				"$(SRCROOT)/.devin",
 				"$(SRCROOT)/.gitignore",
 				"$(SRCROOT)/AGENTS.md",
 				"$(SRCROOT)/Acknowledgements",

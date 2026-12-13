@@ -1,6 +1,9 @@
 import XCTest
 import Foundation
 import Darwin
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 import NarrationCore
 import NativeSpeech
 import DocumentProcessing
@@ -25,6 +28,108 @@ final class LibroBatchRecoveryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try Data(contentsOf: source), original)
         XCTAssertEqual(try Data(contentsOf: destination), Data("Changed recording".utf8))
     }
+    func testMixedBatchReopensWithUnpackedEPUBAndRejectsResourceChanges() throws {
+        let fixture = try Fixture.make(count: 1)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let folder = fixture.root.appendingPathComponent("Unpacked.epub", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder.appendingPathComponent("META-INF"), withIntermediateDirectories: true)
+        let resources = [
+            "mimetype": "application/epub+zip",
+            "META-INF/container.xml": "<container xmlns='urn:oasis:names:tc:opendocument:xmlns:container' version='1.0'><rootfiles><rootfile full-path='book.opf' media-type='application/oebps-package+xml'/></rootfiles></container>",
+            "book.opf": "<package xmlns='http://www.idpf.org/2007/opf' version='3.0'><metadata/><manifest><item id='chapter' href='chapter.xhtml' media-type='application/xhtml+xml'/></manifest><spine><itemref idref='chapter'/></spine></package>",
+            "chapter.xhtml": "<html xmlns='http://www.w3.org/1999/xhtml'><body><p>First paragraph of the synthetic book.</p></body></html>"
+        ]
+        for (path, contents) in resources { try Data(contents.utf8).write(to: folder.appendingPathComponent(path)) }
+        let original = fixture.request
+        let inputs = try InputCollector.collect([original.documents[0].input.source, folder]).documents
+        XCTAssertEqual(Set(inputs.map(\.kind)), [.text, .epub])
+        let documents = try BatchPlanner.plan(inputs, output: original.outputDirectory)
+        let request = BatchRequest(documents: documents, outputDirectory: original.outputDirectory,
+            workspace: original.workspace, settings: original.settings, replaceExisting: false, outputFormat: .wav)
+        do {
+            let captured = try LibroBatchRecovery(directory: fixture.directory, request: request)
+            let finished = try XCTUnwrap(documents.first { $0.input.kind == .text })
+            try Data("Finished audio".utf8).write(to: finished.destination)
+            try captured.markPublished(finished.id)
+        }
+        let reopened = try LibroBatchRecovery(reopening: fixture.directory)
+        let resume = try reopened.validatedResumeRequest()
+        XCTAssertEqual(resume.documents.map(\.input.kind), [.epub])
+        try Data("Changed resource".utf8).write(to: folder.appendingPathComponent("chapter.xhtml"))
+        XCTAssertThrowsError(try reopened.validateBinding(resume))
+        XCTAssertEqual(try reopened.summary().completedCount, 1)
+    }
+
+    func testBatchArtworkIsDeduplicatedAndVerifiedOnResume() throws {
+        let fixture = try Fixture.make()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let image = try XCTUnwrap(CGContext(data: nil, width: 120, height: 180, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
+        let bytes = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let cover = try CoverArtwork(preparedData: bytes as Data)
+        let original = fixture.request
+        let artwork = Dictionary(uniqueKeysWithValues: original.documents.map { ($0.id, cover) })
+        let request = BatchRequest(documents: original.documents, outputDirectory: original.outputDirectory,
+            workspace: original.workspace, settings: original.settings, replaceExisting: false, outputFormat: .wav, coverArtwork: artwork)
+        do {
+            let captured = try LibroBatchRecovery(directory: fixture.directory, request: request)
+            XCTAssertEqual(try captured.resumeRequest().coverArtwork.mapValues(\.digest), artwork.mapValues(\.digest))
+        }
+        let filenames = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path)
+        XCTAssertEqual(Set(filenames), ["batch.json", "cover-\(cover.digest).jpg"])
+        let legacy = fixture.root.appendingPathComponent("legacy")
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700])
+        let manifestURL = fixture.directory.appendingPathComponent("batch.json")
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        manifest["version"] = 1
+        manifest.removeValue(forKey: "coverDigests")
+        manifest["covers"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(artwork.mapValues(\.data)), options: [.fragmentsAllowed])
+        let legacyManifest = legacy.appendingPathComponent("batch.json")
+        try JSONSerialization.data(withJSONObject: manifest).write(to: legacyManifest)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: legacyManifest.path)
+        XCTAssertEqual(try LibroBatchRecovery(reopening: legacy).resumeRequest().coverArtwork.mapValues(\.digest),
+                       artwork.mapValues(\.digest))
+        XCTAssertThrowsError(try LibroBatchRecovery(directory: fixture.directory, request: request))
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).contains { $0.hasPrefix(".capture-") })
+        let reopened = try LibroBatchRecovery(reopening: fixture.directory)
+        try Data("Changed cover".utf8).write(to: fixture.directory.appendingPathComponent("cover-\(cover.digest).jpg"))
+        XCTAssertThrowsError(try reopened.resumeRequest())
+    }
+
+    func testCoversThatExceedInlineManifestLimitRemainRecoverable() throws {
+        let width = 360, height = 540
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let pixels = try XCTUnwrap(canvas.data).bindMemory(to: UInt32.self, capacity: width * height)
+        var seed: UInt32 = 143
+        for index in 0..<(width * height) {
+            seed = 1_664_525 &* seed &+ 1_013_904_223
+            pixels[index] = seed
+        }
+        let jpeg = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, try XCTUnwrap(canvas.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let cover = try CoverArtwork(data: jpeg as Data)
+        let count = (16 * 1_024 * 1_024) / cover.data.base64EncodedString().utf8.count + 1
+        XCTAssertLessThanOrEqual(count, 1_000)
+        let fixture = try Fixture.make(count: count)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let base = fixture.request
+        let covers = Dictionary(uniqueKeysWithValues: base.documents.map { ($0.id, cover) })
+        let request = BatchRequest(documents: base.documents, outputDirectory: base.outputDirectory, workspace: base.workspace,
+            settings: base.settings, outputFormat: .wav, coverArtwork: covers)
+        do { _ = try LibroBatchRecovery(directory: fixture.directory, request: request) }
+        let reopened = try LibroBatchRecovery(reopening: fixture.directory)
+        XCTAssertEqual(try reopened.resumeRequest().coverArtwork.count, count)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path).count, 2)
+    }
+
     private struct Fixture {
         let root: URL, request: BatchRequest
         static func make(count: Int = 2, replacing: Bool = false) throws -> Self {

@@ -29,6 +29,8 @@ public struct DocumentChapter: Codable, Equatable, Sendable {
 public struct DocumentShowNotes: Codable, Equatable, Sendable {
     public var summary: String?
     public let links: [DocumentSourceLink]
+    /// Authored image URLs that also appear in the source link list.
+    public var imageLinkURLs: [URL]? = nil
     public let chapters: [DocumentChapter]
     public let chapterNotice: String?
     public init(summary: String? = nil, links: [DocumentSourceLink] = [], chapters: [DocumentChapter] = [], chapterNotice: String? = nil) {
@@ -103,6 +105,12 @@ public enum ChapterSelection {
     ///     fallback); `.article` keeps every narrated source heading.
     public static func select(entries: [DocumentOutlineEntry], blocks: [ContentBlock],
                               spoken: Set<Int>, documentTitle: String?, style: Style) -> Result {
+        select(entries: entries, blocks: blocks, spoken: spoken, documentTitle: documentTitle, style: style, checkpoint: {})
+    }
+
+    public static func select(entries: [DocumentOutlineEntry], blocks: [ContentBlock],
+                              spoken: Set<Int>, documentTitle: String?, style: Style,
+                              checkpoint: () throws -> Void) rethrows -> Result {
         func narrated(_ block: Int) -> Bool { spoken.contains(block) && block >= 0 && block < blocks.count }
         func eligible(_ block: Int) -> Bool {
             guard narrated(block) else { return false }
@@ -110,16 +118,43 @@ public enum ChapterSelection {
             return role != .auxiliary && role != .bibliography
         }
 
-        let refined = entries.compactMap { entry -> DocumentOutlineEntry? in
+        func page(for entry: DocumentOutlineEntry) -> Int? {
+            entry.pageIndex ?? entry.blockIndex.flatMap { blocks.indices.contains($0) ? blocks[$0].pdfPageIndex : nil }
+        }
+
+        var labelsByPage: [Int: Set<String>] = [:]
+        for entry in entries where entry.precision == .page {
+            try checkpoint()
+            if let page = page(for: entry) {
+                labelsByPage[page, default: []].insert(NarrationText.normalizeWhitespace(entry.label))
+            }
+        }
+        var firstOnPage: [Int: Int] = [:]
+        var matches: [Int: [String: (index: Int, unique: Bool)]] = [:]
+        if !labelsByPage.isEmpty {
+            for index in blocks.indices {
+                if index.isMultiple(of: 128) { try checkpoint() }
+                guard let page = blocks[index].pdfPageIndex, let labels = labelsByPage[page], eligible(index) else { continue }
+                if firstOnPage[page] == nil { firstOnPage[page] = index }
+                let label = NarrationText.normalizeWhitespace(blocks[index].text)
+                guard labels.contains(label) else { continue }
+                if let existing = matches[page]?[label] {
+                    matches[page, default: [:]][label] = (existing.index, false)
+                } else {
+                    matches[page, default: [:]][label] = (index, true)
+                }
+            }
+        }
+        let refined = try entries.compactMap { entry -> DocumentOutlineEntry? in
+            try checkpoint()
             guard entry.precision != .unresolved else { return nil }
             if entry.precision == .page {
-                guard let page = entry.pageIndex ?? entry.blockIndex.flatMap({ blocks.indices.contains($0) ? blocks[$0].pdfPageIndex : nil }) else { return nil }
-                let candidates = blocks.indices.filter { eligible($0) && blocks[$0].pdfPageIndex == page }
-                let matches = candidates.filter { NarrationText.normalizeWhitespace(blocks[$0].text) == NarrationText.normalizeWhitespace(entry.label) }
-                guard let index = matches.count == 1 ? matches.first : candidates.first else { return nil }
-                return .init(id: entry.id, label: entry.label, depth: entry.depth, blockIndex: index,
+                guard let page = page(for: entry), let first = firstOnPage[page] else { return nil }
+                let match = matches[page]?[NarrationText.normalizeWhitespace(entry.label)]
+                let exact = match.flatMap { $0.unique ? $0.index : nil }
+                return .init(id: entry.id, label: entry.label, depth: entry.depth, blockIndex: exact ?? first,
                     pageIndex: page, resourcePath: entry.resourcePath, fragment: entry.fragment,
-                    precision: matches.count == 1 ? .block : .page)
+                    precision: exact == nil ? .page : .block)
             }
             return entry.blockIndex.map(eligible) == true ? entry : nil
         }
@@ -132,11 +167,10 @@ public enum ChapterSelection {
             }
             if !resolved.isEmpty {
                 var level = resolved.map(\.depth).min() ?? 0
-                // A single wrapper heading at the shallowest level descends one
-                // level to reach the real chapter grouping.
+                // Filtering unresolved targets can leave a gap below the wrapper.
                 if resolved.filter({ $0.depth == level }).count == 1,
-                   resolved.contains(where: { $0.depth > level }) {
-                    level += 1
+                   let nextLevel = resolved.lazy.map(\.depth).filter({ $0 > level }).min() {
+                    level = nextLevel
                 }
                 chosen = resolved.filter { $0.depth == level }
                     .map { ($0.label, $0.blockIndex!, $0.precision) }
@@ -172,7 +206,7 @@ public enum ChapterSelection {
         if ordered.isEmpty { return Result(chapters: [], notice: nil) }
 
         // Opening chapter at time zero when the first structural target is later.
-        let firstSpoken = spoken.sorted().first ?? ordered.first!.block
+        let firstSpoken = spoken.min() ?? ordered.first!.block
         if ordered.first!.block > firstSpoken {
             let title = documentTitle.map(NarrationText.normalizeWhitespace).flatMap { $0.isEmpty ? nil : $0 } ?? "Opening"
             ordered.insert((title, firstSpoken, .block), at: 0)
@@ -191,6 +225,11 @@ public enum ChapterSelection {
 /// HTML from articles or model output.
 public enum ShowNotesText {
     public static let maximumBytes = 32 * 1_024
+    // Use web image extensions independently of the Mac's registered file types.
+    private static let imageExtensions: Set<String> = [
+        "apng", "avif", "bmp", "gif", "heic", "heif", "ico", "jpeg", "jpg", "jxl",
+        "png", "svg", "tif", "tiff", "webp",
+    ]
 
     /// Plain-text body: summary, source attribution, chapter timecodes, links.
     public static func plainText(summary: String?, sourceTitle: String?, sourceURL: String?,
@@ -215,12 +254,15 @@ public enum ShowNotesText {
     }
 
     /// RSS-ready HTML: escaped summary paragraph, source attribution, chapter
-    /// timestamp list, then a real bulleted link list.
+    /// timestamp list, then a bulleted link list with numbered image links.
     public static func html(summary: String?, sourceTitle: String?, sourceURL: String?,
-                            chapters: [(title: String, startTime: Double)], links: [DocumentSourceLink]) -> String {
+                            chapters: [(title: String, startTime: Double)], links: [DocumentSourceLink],
+                            imageLinkURLs: [URL] = []) -> String {
         var out = ""
-        func append(_ part: String, reserve: Int = 0) {
-            if out.utf8.count + part.utf8.count + reserve <= maximumBytes { out += part }
+        @discardableResult func append(_ part: String, reserve: Int = 0) -> Bool {
+            guard out.utf8.count + part.utf8.count + reserve <= maximumBytes else { return false }
+            out += part
+            return true
         }
         if let summary, !summary.isEmpty { append("<p>\(escape(summary))</p>\n") }
         let source = sourceURL.flatMap { SourceLinks.sanitize([(sourceTitle ?? "", $0)]).first }
@@ -239,7 +281,16 @@ public enum ShowNotesText {
             let opening = "<p>Links:</p>\n<ul>\n"
             if out.utf8.count + opening.utf8.count + 6 <= maximumBytes {
                 append(opening, reserve: 6)
-                for link in safeLinks { append("<li><a href=\"\(escape(link.url.absoluteString))\">\(escape(link.label))</a></li>\n", reserve: 6) }
+                let knownImages = Set(imageLinkURLs)
+                var imageNumber = 1
+                for link in safeLinks {
+                    let isImage = knownImages.contains(link.url)
+                        || imageExtensions.contains(link.url.pathExtension.lowercased())
+                    let label = isImage ? "Image \(imageNumber)" : link.label
+                    if append("<li><a href=\"\(escape(link.url.absoluteString))\">\(escape(label))</a></li>\n", reserve: 6), isImage {
+                        imageNumber += 1
+                    }
+                }
                 append("</ul>\n")
             }
         }
@@ -271,9 +322,12 @@ public extension DocumentShowNotes {
     /// targets actually narrated text.
     static func make(document: SemanticDocument, narrated: Set<Int>,
                      style: ChapterSelection.Style) -> DocumentShowNotes? {
-        let selection = ChapterSelection.select(entries: document.navigationEntries,
-                                                blocks: document.blocks, spoken: narrated,
-                                                documentTitle: document.title, style: style)
+        make(document: document, narrated: narrated, style: style, checkpoint: {})
+    }
+    static func make(document: SemanticDocument, narrated: Set<Int>, style: ChapterSelection.Style,
+                     checkpoint: () throws -> Void) rethrows -> DocumentShowNotes? {
+        let selection = try ChapterSelection.select(entries: document.navigationEntries,
+            blocks: document.blocks, spoken: narrated, documentTitle: document.title, style: style, checkpoint: checkpoint)
         let links = document.links ?? []
         return DocumentShowNotes(summary: nil, links: links, chapters: selection.chapters, chapterNotice: selection.notice)
     }

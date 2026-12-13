@@ -20,7 +20,6 @@ icons/Previews/
 models/
 var/
 .local/
-.devin/
 config.toml
 .env
 .env.*

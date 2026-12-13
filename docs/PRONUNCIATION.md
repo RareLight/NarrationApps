@@ -7,7 +7,9 @@ Valid changes save automatically after a short pause; Save flushes them immediat
 Entry format guidance lives in the Pronunciation pane's info button. Unfinished or
 invalid drafts stay unsaved and leave the last saved dictionary active. Duplicate
 entries, edit conflicts, storage failures and preview errors still report a visible error.
-Reload retrieves the shared dictionary and discards local drafts.
+Reload retrieves the shared dictionary and discards local drafts. The saved
+dictionary has a 1 MiB limit. If a save reaches the size limit, shorten or remove
+entries to keep editing while the previous dictionary remains active.
 
 Pronunciation is shared across Libro and VoiceRelay for the same macOS user.
 It is stored locally at:

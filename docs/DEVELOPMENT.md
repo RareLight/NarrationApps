@@ -314,7 +314,7 @@ the full revision as `NarrationAppsGitRevision`, and the worktree flag as
 normal history. Branch counts can coincide, so use the full revision to identify
 the source. `bash scripts/test-app-versioning.sh` exercises the generator
 against a synthetic repository. Each GUI target's phase declares recursive
-sandbox inputs for `.git` plus every tracked immediate child of its SRCROOT;
+sandbox inputs for `.git` plus every existing tracked immediate child of its SRCROOT;
 adding a new top-level maintained file or folder under an app SRCROOT requires
 a matching phase input, enforced by `scripts/check-layout.swift`.
 
@@ -328,18 +328,17 @@ It does not contact remotes or use the archival source trees.
 
 ## Scoped formatting and document ownership
 
-Use the installed `swift format`, with the identical explicit
-`.devin/swift-format.json` in each formatting scope. Four spaces, a 120-column target,
+Use the installed `swift format` with the shared `scripts/swift-format.json`
+configuration at the repository root. Four spaces, a 120-column target,
 stable multiline strings/import ordering and no automatic privacy rewriting keep
 the rules modest. There is no formatter package dependency.
 
 `bash scripts/format.sh lint all` strictly checks only each owner's
-`.devin/format-files.txt`; `apply` is the explicit fixing mode. Choose `root`,
-`Libro` or `VoiceRelay` instead of `all` for one source scope. Initial enforcement
-covers the native tooling plus one small extracted file per app, not a wholesale
-legacy reformat. Graduate additional maintained files in formatting-only commits
-after behavior changes are committed and reviewed. The script rejects generated,
-patch/notice/golden-fixture paths and compares all three configurations.
+`scripts/format-files.txt`; `apply` is the explicit fixing mode. Choose `root`,
+`Libro` or `VoiceRelay` to check one source scope. The allowlists cover five native
+tooling files and one Swift source file per app. Graduate additional maintained files
+in formatting-only commits after behavior changes are committed and reviewed. The script rejects generated,
+patch, notice and golden-fixture paths.
 
 The current guides and historical records are indexed by [docs/README.md](README.md).
 [Documentation policy](DOCUMENTATION.md) defines audience/ownership and checks for

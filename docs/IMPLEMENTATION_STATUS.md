@@ -1,6 +1,6 @@
 # Current implementation status
 
-Current-state documentation updated November 13, 2026. Feature-specific engineering
+Current-state documentation updated December 12, 2026. Feature-specific engineering
 evidence is dated below. NarrationApps is one repository containing Libro,
 VoiceRelay, SwiftNarration, AppPresentation and the combined Xcode workspace.
 The containing commit identifies committed source. The November 10–12 entries
@@ -9,6 +9,34 @@ describe worktree changes based on `8723c9e`. See
 [remaining work](IMPLEMENTATION_PLAN.md) and [operator validation](OPERATOR_VALIDATION.md).
 Private document reviews and their input-specific results are retained locally;
 they are excluded from the publication history. Synthetic fixtures remain maintained.
+
+## Code review stabilization — December 12, 2026
+
+Libro verifies the contents of unpacked EPUB folders during recovery, stores
+captured artwork separately by digest, and reads legacy recovery manifests.
+Opening a recovery record verifies completed recordings once. Resume and
+publication still verify the corresponding files again.
+
+Both apps release cancelled review work, list retained recordings newest first
+with pagination, and preserve the saved pronunciation dictionary when an edit
+exceeds its size limit. Chapter selection handles gaps in authored book outlines
+and indexes narrated blocks by PDF page. On a synthetic Debug workload of
+1,000 pages and 20,000 blocks, the median of three chapter-selection runs after
+warm-up dropped from 5.657 seconds to 0.054 seconds. Actual-document freeze
+reproduction remains open.
+
+VoiceRelay preserves direct linked-image labels through HTML extraction and RSS
+rendering. Server recovery stages replacement audio only during adoption and
+uses private receipts to settle interrupted work.
+
+The full synthetic fixture gate passed with Xcode 27.3 on arm64. It covered the
+new recovery, cancellation, chapter selection, RSS and dictionary regressions.
+Evidence is in `.local/validation/full-244182D9-BFEF-424C-BA0A-25084276DB88/`.
+The Debug and Release workspace builds and all four ad hoc bundle audits passed.
+Build evidence is in `.local/validation/release-374D18D8-4117-4AF1-B153-0ECF8789A517/`.
+The fixture worker tests also completed with both an unset worker path and an
+invalid path, reporting a skip and a launch error respectively. Manual acceptance
+remains in the [operator checklist](OPERATOR_VALIDATION.md).
 
 ## VoiceRelay Articles workflow — November 13, 2026
 

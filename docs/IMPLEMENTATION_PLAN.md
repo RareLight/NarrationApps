@@ -1,6 +1,9 @@
 # Current implementation and remaining work
 
-Reviewed November 12, 2026. The current handoff has no open implementation task.
+The December 12, 2026 stabilization pass covers batch recovery, retained
+narration, pronunciation storage, chapter selection, RSS image links, server
+reconciliation and fixture cleanup. The operator acceptance items below remain
+open until their results are recorded.
 [Architecture](ARCHITECTURE.md) covers the technical contracts, and
 [implementation status](IMPLEMENTATION_STATUS.md) records engineering evidence.
 
@@ -46,7 +49,7 @@ Current features include:
   verified sidecar upload and standard RSS transcript references; segment timing
   and player-specific acceptance are separate from word-level alignment.
 - Explicit pinned source setup, tiered checks, evidence summaries, scoped formatting
-  and an inactive CI template.
+  and local CI gate selection.
 - A standalone Swift model/voice benchmark with explicit model preparation,
   isolated inference, performance reports and a resumable listening bracket.
 
@@ -124,8 +127,8 @@ These candidates require a scope decision before implementation.
   speech; see [academic PDF evaluation](archive/ACADEMIC_PDF_EVALUATION.md). Current prose
   insets and the single complex-equation reference notice are already implemented.
 - Better support for complex or rotated layouts and broader annotation scheduling.
-- CI provider/action review, runner setup and explicit activation. Source
-  publication does not activate the [CI template](CI.md).
+- [CI setup](CI.md) requires workflow configuration, provider and action review,
+  and a dedicated runner.
 - Signed public app distribution and independent package/registry releases. Local
   prepared dependency paths still require a release-ready strategy for remote
   package consumers; see [package boundaries](PACKAGE_BOUNDARIES.md).

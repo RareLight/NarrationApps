@@ -44,6 +44,26 @@ final class NarrationReviewTests: XCTestCase {
         XCTAssertEqual(try store.samples(repaired, index: 1), try store.samples(continued, index: 1))
         XCTAssertEqual(try store.samples(continued, index: 0), [0.25])
     }
+    func testListingKeepsAllHealthyTakesAndReportsDamagedSibling() throws {
+        let base = try root()
+        let store = NarrationReviewStore(root: base)
+        let ids = try (0..<101).map { _ in try store.begin(plan: plan()) }
+        let damaged = base.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: damaged, withIntermediateDirectories: false)
+        let broken = damaged.appendingPathComponent("review.json")
+        let bytes = Data("damaged".utf8)
+        try bytes.write(to: broken)
+        let newest = try XCTUnwrap(ids.last)
+        try store.record(newest, index: 0, samples: [0.5])
+        try store.record(newest, index: 1, samples: [0.5])
+        let listing = try store.listing()
+        XCTAssertEqual(Set(listing.records.map(\.id)), Set(ids))
+        XCTAssertEqual(listing.unavailableCount, 1)
+        XCTAssertEqual(listing.records.first?.id, newest)
+        XCTAssertEqual(listing.records.first?.complete, true)
+        XCTAssertEqual(try Data(contentsOf: broken), bytes)
+    }
+
     func testRetainedPCMIntegrityExportTimingsAndDeletionIsolation() throws {
         let root = try root(), store = NarrationReviewStore(root: root.appendingPathComponent("reviews"))
         let id = try store.begin(plan: plan()), first: [Float] = [0.1, 0.2, 0], second: [Float] = [0, -0.25, 0.5]

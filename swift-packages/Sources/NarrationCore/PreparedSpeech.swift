@@ -289,8 +289,8 @@ public extension NarrationPlanner {
                            purpose: .speechPreparation, options: options, checkpoint: checkpoint)
         // Capture structural chapter targets + authored links once per plan.
         // Summary stays nil here; it is filled once at admission.
-        return plan.with(showNotes: DocumentShowNotes.make(document: document,
-            narrated: Set(plan.chunks.flatMap(\.blockIndices)), style: .book))
+        return plan.with(showNotes: try DocumentShowNotes.make(document: document,
+            narrated: Set(plan.chunks.flatMap(\.blockIndices)), style: .book, checkpoint: checkpoint))
     }
 }
 

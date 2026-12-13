@@ -60,7 +60,9 @@ final class SpeechWorkAdmissionTests: XCTestCase {
         }
         func stop(crash: Bool = false) throws {
             if stopped { return }; stopped = true
-            if crash { _ = kill(process.processIdentifier, SIGKILL) }
+            let pid = process.processIdentifier
+            guard pid > 0 else { return }
+            if crash, process.isRunning { _ = kill(pid, SIGKILL) }
             try? input.fileHandleForWriting.close()
             guard exited.wait(timeout: .now() + 3) == .success, !process.isRunning else { throw SpeechCoordinationFailure.timeout }
         }

@@ -33,7 +33,7 @@ GUI/Canvas, listening, protected-file, private-document, live-server and signing
 account acceptance remain operator-owned. Do not replace a bundle under active
 operator testing or treat compilation as those acceptances.
 
-Formatting is allowlisted by .devin/format-files.txt. Never recursively format
+Formatting is allowlisted by each scope's `scripts/format-files.txt`. Never recursively format
 dependencies, patches, notices, generated output or golden fixtures. Update current
 user/developer docs with behavior/setup changes using docs/DOCUMENTATION.md. Keep
 historical evidence dated and third-party license/notice wording intact.
