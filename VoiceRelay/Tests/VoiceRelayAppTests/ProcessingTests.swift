@@ -318,6 +318,44 @@ private final class CancellableProvider: TTSBackend, @unchecked Sendable {
     await model.shutdown()
 }
 
+@Test @MainActor func settingsBackupRestoresPortablePreferencesOnly() async throws {
+    let (root, storage) = try isolatedStorage(); defer { try? FileManager.default.removeItem(at: root) }
+    let (defaults, suite) = try isolatedDefaults(); defer { defaults.removePersistentDomain(forName: suite) }
+    let model = AppModel(storage: storage, defaults: defaults)
+    model.deliveryPassword = "synthetic-password"
+    model.deliverySettings.username = "synthetic-username"
+    model.deliverySettings.feedFolderURL = URL(string: "https://private.example/podcast/")
+    model.textSize = AppTextSize(percent: 160)
+    model.preferences = SpeechPreferences(voice: .emma, speed: 1.25)
+    model.preferences.timedTranscriptsEnabled = false
+    model.preferences.effectiveNarrationOptions.notes = .omit
+    model.describeArticleImages = false
+    model.generateMissingTitles = true
+    model.useArchivedArticles = true
+    model.autoProcessEnabled = true
+    let expected = model.backupPreferences
+    let data = try JSONEncoder().encode(expected)
+    let json = String(decoding: data, as: UTF8.self)
+    #expect(!json.contains("synthetic-") && !json.contains("private.example") && !json.contains(root.path))
+
+    model.preferences = SpeechPreferences()
+    model.textSize = AppTextSize()
+    model.describeArticleImages = true
+    model.generateMissingTitles = false
+    model.useArchivedArticles = false
+    model.autoProcessEnabled = false
+    model.deliveryPassword = "other-password"
+    model.applyBackupPreferences(try JSONDecoder().decode(VoiceRelayBackupPreferences.self, from: data))
+    #expect(model.backupPreferences == expected)
+    let persisted = try #require(defaults.data(forKey: "speechPreferences"))
+    #expect(try JSONDecoder().decode(SpeechPreferences.self, from: persisted) == expected.preferences)
+    #expect(defaults.integer(forKey: "interfaceTextSizePercent") == 160)
+    #expect(defaults.bool(forKey: "useArchivedArticles"))
+    #expect(model.deliveryPassword == "other-password" && model.deliverySettings.username == "synthetic-username")
+    #expect(!model.running && !model.deliveryBusy)
+    await model.shutdown()
+}
+
 @Test @MainActor func settingsPanesShareFixedGlassControlLayout() async throws {
     #expect(SettingsView.windowWidth == 640 && SettingsView.windowHeight == 680)
     #expect(SettingsNavigation<SettingsSection>.idealWidth == 592)

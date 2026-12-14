@@ -176,6 +176,7 @@ final class IntakeModel {
     var voices = [SpeechSettings.defaultKokoroVoice]
     let voiceSamplePlayer = AudioPreviewPlayer()
     let pronunciationPreview = PronunciationPreview()
+    let pronunciationEditor = PronunciationEditor()
     var pronunciationConfiguration: PronunciationPreviewConfiguration? {
         guard assetsReady, !modelStorage.isBusy, !setupVerificationFailed, !isGenerating, !isPreparingModel, !hasOwnedProbe, !speechSetupValidation.hasOwnedWork, let root = workspace?.url else { return nil }
         return .init(worker: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LibroSpeechWorker"), workspace: root, settings: settings, priority: .interactive, workCoordinator: speechWorkCoordinator)

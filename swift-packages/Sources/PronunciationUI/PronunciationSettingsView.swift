@@ -120,6 +120,7 @@ public struct PronunciationSettingsView: View {
         }
         .padding()
         }
+        .disabled(editor.importing)
         .task {
             await editor.reload()
             while !Task.isCancelled {

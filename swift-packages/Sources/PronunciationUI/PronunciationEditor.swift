@@ -8,7 +8,8 @@ import Pronunciation
     public private(set) var saving = false
     public private(set) var loaded = false
     public private(set) var dirty = false
-    @ObservationIgnored private let store: PronunciationStore?
+    @ObservationIgnored let store: PronunciationStore?
+    private(set) var importing = false
     @ObservationIgnored private var revision: String?
     @ObservationIgnored private var editVersion = 0
     @ObservationIgnored private var conflicted = false
@@ -50,6 +51,21 @@ import Pronunciation
             entries = snapshot.dictionary.entries; revision = snapshot.revision
             dirty = false; loaded = true; error = nil; conflicted = false
         } catch { self.error = error.localizedDescription }
+    }
+    func replace(with entries: [PronunciationEntry], expectedRevision: String?) async throws {
+        guard let store, !dirty, !saving else { throw SettingsBackupError.editing }
+        importing = true
+        saving = true
+        defer { importing = false; saving = false }
+        let snapshot = try await Task.detached {
+            try store.save(entries: entries, expectedRevision: expectedRevision)
+        }.value
+        editVersion += 1
+        self.entries = snapshot.dictionary.entries
+        revision = snapshot.revision
+        loaded = true
+        error = nil
+        conflicted = false
     }
     public func save() {
         guard loaded, !saving, !conflicted, dirty, let store else { return }

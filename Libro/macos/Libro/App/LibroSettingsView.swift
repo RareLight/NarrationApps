@@ -68,6 +68,22 @@ struct PreparationProgressView: View {
     }
 }
 
+private struct LibroBackupPreferences: BackupPreferences {
+    static let application = SettingsApplication.libro
+    let textSizePercent: Int
+    let speech: SpeechSettings
+    let narration: NarrationOptions
+    let describeImages: Bool
+    let maximumWorkers: Int
+    let outputFormat: AudioOutputFormat
+    let debugLogging: Bool
+
+    var validAppOptions: Bool { maximumWorkers == 0 || CPUTextPreparation.validates(maximumWorkers) }
+    var importDetails: String {
+        "\(speech.model.label), \(outputFormat.label), \(textSizePercent)% text, document and CPU preferences. Debug logging will be \(debugLogging ? "on" : "off")."
+    }
+}
+
 struct LibroSettingsView: View {
     @Bindable var model: IntakeModel
     @Binding var textSize: AppTextSize
@@ -83,7 +99,8 @@ struct LibroSettingsView: View {
                 case .models: models
                 case .pronunciation:
                     PronunciationSettingsView(preview: model.pronunciationPreview, configuration: model.pronunciationConfiguration,
-                        unavailableReason: model.pronunciationUnavailableReason, beforePreview: { model.stopPlayback() })
+                        unavailableReason: model.pronunciationUnavailableReason,
+                        editor: model.pronunciationEditor, beforePreview: { model.stopPlayback() })
                 case .troubleshooting: troubleshooting
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -107,6 +124,19 @@ struct LibroSettingsView: View {
                     .appFont(.secondary)
             } header: {
                 SettingsSectionHeader(title: "Completion alerts", explanation: "Send one private notification after each completed batch.")
+            }
+            SettingsBackupSection(preferences: LibroBackupPreferences(
+                textSizePercent: textSize.percent, speech: model.settings, narration: model.narrationOptions,
+                describeImages: model.describeImages, maximumWorkers: model.textPreparationWorkerPreference,
+                outputFormat: model.outputFormat, debugLogging: model.debugLogging),
+                editor: model.pronunciationEditor, canImport: { model.canManageSpeechSetup }) { saved in
+                textSize = AppTextSize(percent: saved.textSizePercent)
+                model.narrationOptions = saved.narration
+                model.describeImages = saved.describeImages
+                model.textPreparationWorkerPreference = saved.maximumWorkers
+                model.debugLogging = saved.debugLogging
+                model.settings = saved.speech
+                if model.outputFormat != saved.outputFormat { model.outputFormat = saved.outputFormat }
             }
         }.formStyle(.grouped)
     }

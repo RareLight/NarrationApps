@@ -9,6 +9,48 @@ import UniformTypeIdentifiers
 import Observation
 import VoiceRelayCore
 
+struct VoiceRelayBackupPreferences: BackupPreferences, Equatable {
+    static let application = SettingsApplication.voiceRelay
+    let textSizePercent: Int
+    let preferences: SpeechPreferences
+    let describeArticleImages: Bool
+    let generateMissingTitles: Bool
+    let autoProcessEnabled: Bool
+    let useArchivedArticles: Bool
+    let debugLoggingEnabled: Bool
+
+    var speech: SpeechSettings { preferences.modelSelection }
+    var validAppOptions: Bool { SpeechSpeedPolicy.contains(preferences.speed) }
+    var importDetails: String {
+        var detail = "\(speech.model.label), \(textSizePercent)% text, narration and article preferences."
+        detail += " Automatic generation will be \(autoProcessEnabled ? "on" : "off")."
+        if useArchivedArticles { detail += " Failed article URLs may be sent to archive services." }
+        if describeArticleImages { detail += " Image descriptions may fetch web images." }
+        if preferences.timedTranscriptsEnabled { detail += " New episodes will include timed transcripts." }
+        if debugLoggingEnabled { detail += " Debug logging will be on." }
+        return detail
+    }
+}
+
+extension AppModel {
+    var backupPreferences: VoiceRelayBackupPreferences {
+        .init(textSizePercent: textSize.percent, preferences: preferences,
+              describeArticleImages: describeArticleImages, generateMissingTitles: generateMissingTitles,
+              autoProcessEnabled: autoProcessEnabled, useArchivedArticles: useArchivedArticles,
+              debugLoggingEnabled: debugLoggingEnabled)
+    }
+
+    func applyBackupPreferences(_ saved: VoiceRelayBackupPreferences) {
+        textSize = AppTextSize(percent: saved.textSizePercent)
+        preferences = saved.preferences
+        describeArticleImages = saved.describeArticleImages
+        generateMissingTitles = saved.generateMissingTitles
+        useArchivedArticles = saved.useArchivedArticles
+        debugLoggingEnabled = saved.debugLoggingEnabled
+        autoProcessEnabled = saved.autoProcessEnabled
+    }
+}
+
 struct ConfigurationView: View {
     @Bindable var model: AppModel
     var body: some View {
@@ -54,6 +96,9 @@ struct ConfigurationView: View {
                 SectionHelpHeader(title: "Reading List",
                     explanation: "Checks Safari every five minutes without changing it. Web image descriptions may fetch public images; archive recovery sends eligible URLs to Archive.ph or Wayback.")
             }
+            SettingsBackupSection(preferences: model.backupPreferences, editor: model.pronunciationEditor,
+                canImport: { model.canManageSpeechRuntime && !model.syncBusy && !model.libraryReviewRequired },
+                apply: model.applyBackupPreferences)
         }.formStyle(.grouped)
     }
 }
@@ -362,7 +407,7 @@ struct SettingsView: View {
                 case .pronunciation:
                     PronunciationSettingsView(preview: model.pronunciationPreview, configuration: model.pronunciationConfiguration,
                         unavailableReason: model.pronunciationUnavailableReason,
-                        editor: model.pronunciationIsInert ? .init(inertEntries: []) : .init(), beforePreview: { model.voiceSamplePlayer.stop() })
+                        editor: model.pronunciationEditor, beforePreview: { model.voiceSamplePlayer.stop() })
                 case .delivery:
                     DeliveryPaneView(model: model).padding(.horizontal, 8)
                 case .voiceServer:

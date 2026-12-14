@@ -1,6 +1,6 @@
 # Current implementation status
 
-Current-state documentation updated December 13, 2026. Feature-specific engineering
+Current-state documentation updated December 14, 2026. Feature-specific engineering
 evidence is dated below. NarrationApps is one repository containing Libro,
 VoiceRelay, SwiftNarration, AppPresentation and the combined Xcode workspace.
 The containing commit identifies committed source. The November 10–12 entries
@@ -9,6 +9,14 @@ describe worktree changes based on `8723c9e`. See
 [remaining work](IMPLEMENTATION_PLAN.md) and [operator validation](OPERATOR_VALIDATION.md).
 Private document reviews and their input-specific results are retained locally;
 they are excluded from the publication history. Synthetic fixtures remain maintained.
+
+## Settings and pronunciation backups — December 14, 2026
+
+Both apps use the [JSON backup controls](PRONUNCIATION.md#settings-and-pronunciation-backups)
+in General. The focused shared and VoiceRelay fixtures passed for round trips,
+selective and cross-app imports, invalid files, stale revisions, drafts and
+credential exclusion. Interactive checks are part of
+[B01](OPERATOR_VALIDATION.md).
 
 ## VoiceRelay model-folder and repair troubleshooting — December 13, 2026
 

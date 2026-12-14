@@ -8,8 +8,14 @@ Settings ownership was reviewed November 12, 2026. Manual checks are in the
 | Independent AppPresentation | Semantic typography, 80–200% text sizing/commands, adaptive pane navigation, help, notices and Appearance controls |
 | NativeSpeech | Voice names/quality metadata and bundled sample catalog/resources |
 | NarrationUI | Speech speed, setup status/actions, sample controls and image-description preference presentation |
-| PronunciationUI | Shared dictionary editor and on-demand native pronunciation preview |
+| PronunciationUI | Shared dictionary editor, on-demand native pronunciation preview and JSON settings backup controls |
 | Each app | Preferences, pane inventory, file/source access, active-work gating, scene and playback lifecycle |
+
+Both General panes use `SettingsBackupSection`. Each app supplies a Codable
+allowlist of portable preferences and applies it through its usual model setters.
+Version 1 JSON carries the app name, preferences and saved pronunciation entries.
+Import validates the selected and remembered models and uses the shared store's
+revision check before applying preferences. See [backup behavior](PRONUNCIATION.md#settings-and-pronunciation-backups).
 
 Libro has General, Document, Models, Pronunciation and Troubleshooting, in that
 order. General owns appearance and completion alerts. Document owns narration text

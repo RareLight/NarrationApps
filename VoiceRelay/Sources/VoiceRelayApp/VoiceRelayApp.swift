@@ -94,6 +94,8 @@ final class AppModel {
     var cancelling = false
     var queueSelection: Set<QueueSelectionID> = []
     let pronunciationPreview = PronunciationPreview()
+    @ObservationIgnored lazy var pronunciationEditor = pronunciationIsInert
+        ? PronunciationEditor(inertEntries: []) : PronunciationEditor()
     var pronunciationIsInert: Bool { preview || storageOverride != nil }
     var pronunciationConfiguration: PronunciationPreviewConfiguration? {
         guard !pronunciationIsInert, !stopping, !running, !runtimeBusy, !modelStorage.isBusy, !speechSetupValidation.hasOwnedWork, speechRuntimeAvailable else { return nil }
