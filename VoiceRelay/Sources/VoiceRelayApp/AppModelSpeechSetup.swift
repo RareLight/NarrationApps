@@ -24,10 +24,8 @@ extension AppModel {
                     try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 } catch is CancellationError {
                     throw CancellationError()
-                } catch let error as RelayError {
-                    throw error
                 } catch {
-                    throw RelayError.setup("Speech setup could not be verified offline. Check that the speech model is installed, or repair the local model.")
+                    throw RelayError.setup(Self.runtimeFailureMessage(error, installing: false))
                 }
             })
         speechSetupValidationStorage = created
@@ -70,17 +68,32 @@ extension AppModel {
             && !deliveryCredentialBusy && !sourceReview.busy && !sourceReview.maintenanceSuspended && libraryTask == nil
     }
     /// Speech setup is independent of server operations and short library metadata writes.
-    var runtimeControlDisabledReason: String? {
+    private var modelFolderDisabledReason: String? {
         if preview || (storageOverride != nil && runtimeSetupOverride == nil) { return "Unavailable in this isolated model." }
         if modelStorage.isBusy { return "Deleting a model." }
         if stopping { return "VoiceRelay is quitting." }
         if runtimeBusy { return "Speech setup is in progress." }
-        if speechValidationStarted && speechSetupValidation.hasOwnedWork { return "Speech setup validation is running." }
         if running || processingSpeech || cancelling { return "Stop audio generation before checking speech setup or installing a model." }
         if libraryMaintenanceBusy { return "Wait for library maintenance to finish." }
         return nil
     }
+    var runtimeControlDisabledReason: String? {
+        if let reason = modelFolderDisabledReason { return reason }
+        if speechValidationStarted && speechSetupValidation.hasOwnedWork { return "Speech setup validation is running." }
+        return nil
+    }
     var canManageSpeechRuntime: Bool { runtimeControlDisabledReason == nil }
+    var canChooseModelStorage: Bool { modelFolderDisabledReason == nil }
+
+    nonisolated private static func runtimeFailureMessage(_ error: any Error, installing: Bool) -> String {
+        if let failure = error as? SpeechFailure { return failure.localizedDescription }
+        if let failure = error as? RelayError { return failure.localizedDescription }
+        if let failure = error as? ModelStorageError { return failure.localizedDescription }
+        if installing {
+            return "Model preparation or its offline check did not finish. Check the selected folder’s access and available storage, then retry."
+        }
+        return "Offline model validation did not finish. Check the selected model folder, then retry."
+    }
     func startSpeechSetupValidation() {
         guard !preview, !stopping else { return }
         speechValidationStarted = true
@@ -213,39 +226,77 @@ extension AppModel {
             } catch {
                 guard !stopping, stampCurrent() else { return }
                 runtimeVerificationFailed = true
-                let guidance = install
-                    ? "The speech model could not be installed. Check your internet connection and available disk space, then retry."
-                    : "Speech setup could not be verified offline. Check that the speech model is installed, or install it again."
-                let message = (error as? RelayError)?.localizedDescription ?? guidance
+                let message = Self.runtimeFailureMessage(error, installing: install)
                 runtimeTestResult = .failure(message)
                 deliveryDebugLog.record(.speechRuntime(operation, .failed))
                 outcome = .failure(message)
             }
         }
     }
-    func chooseModelStorage() {
-        guard canManageSpeechRuntime else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true; panel.canChooseFiles = false
-        panel.canCreateDirectories = true; panel.allowsMultipleSelection = false
-        panel.message = "Choose a model storage folder."
-        panel.begin { [weak self] result in
-            guard let self, result == .OK, let url = panel.url, self.canManageSpeechRuntime else { return }
-            do {
+    func chooseModelStorage(_ result: Result<URL, any Error>) {
+        let url: URL
+        switch result {
+        case .success(let folder): url = folder
+        case .failure(let error):
+            if (error as? CocoaError)?.code != .userCancelled && !(error is CancellationError) {
+                modelFolderError = "The folder picker could not read the selected location. Try choosing the folder again."
+            }
+            return
+        }
+        if let reason = modelFolderDisabledReason {
+            modelFolderError = reason
+            return
+        }
+        modelFolderError = nil
+        runtimeBusy = true
+        runtimeInstalling = false
+        pronunciationPreview.stop()
+        applySpeechSetupObservation()
+        runtimeTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                runtimeTask = nil
+                runtimeBusy = false
+                applySpeechSetupObservation()
+            }
+            await pronunciationPreview.stopAndWait()
+            await speechSetupValidation.waitForIdle()
+            let prepare = Task.detached(priority: .utility) {
+                try Task.checkCancellation()
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 try NativeModelStorage.prepareRoot(url)
-                self.runtimeProject = url
-                if url.resolvingSymlinksInPath().path == NativeModelStorage.defaultRoot.path { self.defaults.removeObject(forKey: "runtimeProject") }
-                else { self.defaults.set(url.path, forKey: "runtimeProject") }
-                self.runtimeVerificationFailed = false; self.runtimeTestResult = .untested
-                self.modelStorageRevision += 1
-                self.applySpeechSetupObservation()
-            } catch { self.runtimeTestResult = .failure(error.localizedDescription) }
+            }
+            do {
+                try await withTaskCancellationHandler { try await prepare.value } onCancel: { prepare.cancel() }
+                try Task.checkCancellation()
+                guard !stopping else { return }
+                setModelStorage(url)
+            } catch is CancellationError {
+                return
+            } catch let error as ModelStorageError {
+                modelFolderError = error.localizedDescription
+            } catch {
+                modelFolderError = "VoiceRelay couldn’t prepare that folder. Choose a writable folder for model downloads."
+            }
         }
     }
+    private func setModelStorage(_ url: URL) {
+        runtimeProject = url
+        if url.resolvingSymlinksInPath().path == NativeModelStorage.defaultRoot.path {
+            defaults.removeObject(forKey: "runtimeProject")
+        } else {
+            defaults.set(url.path, forKey: "runtimeProject")
+        }
+        runtimeVerificationFailed = false
+        runtimeTestResult = .untested
+        modelFolderError = nil
+        modelStorageRevision += 1
+    }
     func useDefaultModelStorage() {
-        guard canManageSpeechRuntime else { return }
-        runtimeProject = NativeModelStorage.defaultRoot; defaults.removeObject(forKey: "runtimeProject")
-        runtimeVerificationFailed = false; runtimeTestResult = .untested; modelStorageRevision += 1
+        guard canChooseModelStorage else { return }
+        setModelStorage(NativeModelStorage.defaultRoot)
+        applySpeechSetupObservation()
     }
     func cancelRuntimeSetup() { runtimeTask?.cancel() }
 }

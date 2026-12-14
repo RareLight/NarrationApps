@@ -31,8 +31,9 @@ format support, source-link privacy and recovery behavior.
 ## First launch and startup
 
 On first launch without a speech model, **Model Setup** offers
-**Install Model**, **Choose Custom Model Folder…** or **Not Now**. Choosing an
-installed model folder is validated automatically offline.
+**Install Model**, **Choose Custom Model Folder…** or **Not Now**. The folder
+button opens the system picker in the current window. VoiceRelay checks the
+selected location offline.
 Installation starts only after your choice;
 you can cancel or retry without leaving setup. Installed models skip this window
 and are checked offline at startup. To install later, use
@@ -41,7 +42,11 @@ the **Download Model** button in the **Speech Setup Required** banner at the top
 Installation explicitly downloads verified native model and pronunciation assets;
 The selected model is validated automatically offline in the background; a green **Ready** label appears beside the Voice Model heading, and a corrupt local model offers **Repair local model** in the same spot. Models default to the shared Hugging Face cache. **Voice Model → Downloaded models** lists disk usage, deletion controls and a folder override. Existing custom locations remain supported. Cancel and Quit join owned setup work;
 global environments are unchanged. See [model selection and setup](../../docs/MODEL_SELECTION.md); the [Kokoro provider notes](KOKORO_PROVIDER.md) describe the retained original backend.
-The result appears beside the Voice Model heading: Validating, a green Ready, or Repair local model on failure.
+The result appears beside the Voice Model heading. On failure, the explanation in
+**Voice Model** indicates whether model preparation, the helper, or offline
+initialization needs attention. Changing folders is available during automatic
+validation and runs a new check for the selected location. An interrupted download
+can resume using files already verified in the shared cache.
 Publishing and source refreshes do not disable speech setup controls; active audio
 work and library maintenance do, with a reason shown in Voice Model.
 

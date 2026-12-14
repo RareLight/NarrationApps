@@ -1,6 +1,6 @@
 # Current implementation status
 
-Current-state documentation updated December 12, 2026. Feature-specific engineering
+Current-state documentation updated December 13, 2026. Feature-specific engineering
 evidence is dated below. NarrationApps is one repository containing Libro,
 VoiceRelay, SwiftNarration, AppPresentation and the combined Xcode workspace.
 The containing commit identifies committed source. The November 10–12 entries
@@ -9,6 +9,28 @@ describe worktree changes based on `8723c9e`. See
 [remaining work](IMPLEMENTATION_PLAN.md) and [operator validation](OPERATOR_VALIDATION.md).
 Private document reviews and their input-specific results are retained locally;
 they are excluded from the publication history. Synthetic fixtures remain maintained.
+
+## VoiceRelay model-folder and repair troubleshooting — December 13, 2026
+
+Voice Model Settings and Model Setup attach the system folder picker to their
+own window. A folder choice can supersede automatic validation. VoiceRelay
+prepares the selected directory off the main actor and checks the new location
+before reporting availability. Setup surfaces the helper's controlled errors
+and failed folder selections in Settings.
+
+An interrupted repair can reuse verified staging links into the shared Hub
+cache. A staging link to an evicted blob is quarantined at the staging path
+so repair can restore the file. Shared blob and snapshot contents are preserved.
+
+The installed November build reproduced the interrupted repair failure in a
+disposable cache with networking disabled. The rebuilt helper completed the
+same repair offline and passed coordinated initialization and synthetic speech
+generation with the recovered model in both Debug and Release. The focused
+VoiceRelay and shared model storage tests passed, as did both workspace builds
+and all four ad hoc bundle audits. See local evidence in
+`.local/validation/voicerelay-model-repair-20261213/` and
+`.local/validation/release-05BA0CB8-FDAB-4128-A5EA-3140FD4572CC/`. Folder-picker
+interaction and live use remain part of the [operator checklist](OPERATOR_VALIDATION.md#voicerelay).
 
 ## Code review stabilization — December 12, 2026
 

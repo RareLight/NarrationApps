@@ -124,6 +124,7 @@ struct ModelStorageInventory: View {
 public struct ModelStorageSettings: View {
     private let root: URL
     private let canManage: Bool
+    private let canChooseFolder: Bool
     private let revision: Int
     private let choose: () -> Void
     private let useDefault: () -> Void
@@ -137,8 +138,9 @@ public struct ModelStorageSettings: View {
     @Environment(\.scenePhase) private var scenePhase
 
     public init(root: URL, canManage: Bool, revision: Int = 0, choose: @escaping () -> Void,
-                useDefault: @escaping () -> Void, changed: @escaping @MainActor @Sendable () -> Void, maintenance: ModelStorageMaintenance) {
+                canChooseFolder: Bool? = nil, useDefault: @escaping () -> Void, changed: @escaping @MainActor @Sendable () -> Void, maintenance: ModelStorageMaintenance) {
         self.root = root; self.canManage = canManage; self.revision = revision
+        self.canChooseFolder = canChooseFolder ?? canManage
         self.choose = choose; self.useDefault = useDefault; self.changed = changed; self.maintenance = maintenance
     }
     public var body: some View {
@@ -148,7 +150,7 @@ public struct ModelStorageSettings: View {
                 Button("Choose Folder…", action: choose)
                 Button("Use Hugging Face Cache", action: useDefault)
                     .disabled(root.standardizedFileURL.resolvingSymlinksInPath().path == NativeModelStorage.defaultRoot.path)
-            }.disabled(!canManage || maintenance.isBusy)
+            }.disabled(!canChooseFolder || maintenance.isBusy)
             if loadedRoot == root {
                 if entries.isEmpty { Text("No downloaded models in this location.").foregroundStyle(.secondary) }
                 else {

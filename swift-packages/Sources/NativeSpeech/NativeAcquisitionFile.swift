@@ -27,16 +27,20 @@ public struct NativeAcquisitionFile: Sendable {
     public func quarantineInvalidCopy(at url: URL, workspace: NativeWorkspace) throws -> Bool {
         // The owned leaf may link to an immutable shared Hub blob. Validate
         // its parent for mutation; never rename or rewrite the blob itself.
-        _ = try workspace.managed(url.deletingLastPathComponent())
-        if workspace.usesSharedHub,
-           url.path.hasPrefix(workspace.nativeRoot.path + "/staging/"),
-           (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
-            let blob = try workspace.cached(url.resolvingSymlinksInPath())
-            guard blob.pathComponents.contains("blobs"), !blob.path.hasPrefix(workspace.nativeRoot.path + "/") else { throw NativeAssetError.outsideWorkspace }
+        let parent = try workspace.managed(url.deletingLastPathComponent())
+        let link = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+        if workspace.usesSharedHub, url.path.hasPrefix(workspace.nativeRoot.path + "/staging/"), let link {
+            // Read the target explicitly. Foundation may leave a dangling
+            // link unresolved, even if it points to a valid Hub blob path.
+            let target = URL(fileURLWithPath: link, relativeTo: parent).standardizedFileURL
+            let blob = try workspace.cached(target)
+            guard blob.pathComponents.contains("blobs"), !blob.path.hasPrefix(workspace.nativeRoot.path + "/") else {
+                throw NativeAssetError.outsideWorkspace
+            }
         } else { _ = try workspace.managed(url) }
         try Task.checkCancellation()
         if try matches(url) { return true }
-        if FileManager.default.fileExists(atPath: url.path) {
+        if link != nil || FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.moveItem(at: url, to: url.appendingPathExtension("invalid-\(UUID().uuidString)"))
         }
         return false

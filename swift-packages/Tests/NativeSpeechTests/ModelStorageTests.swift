@@ -68,6 +68,30 @@ final class ModelStorageTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: snapshot), Data("abc".utf8))
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: linked.path), blob.path)
     }
+    func testRepairQuarantinesOnlyStageLinkWhenSharedBlobIsMissing() throws {
+        let root = try root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = try NativeWorkspace(root: root)
+        let stage = workspace.nativeRoot.appendingPathComponent("staging/primary-fixture", isDirectory: true)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        let link = stage.appendingPathComponent("config.json")
+        let blobs = repository(.kokoro, root: root).appendingPathComponent("blobs", isDirectory: true)
+        try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
+        let blob = blobs.appendingPathComponent("evicted")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: blob)
+        let file = NativeAcquisitionFile(path: "config.json", bytes: 3, hash: String(repeating: "a", count: 64), gitOID: nil)
+        XCTAssertFalse(try file.quarantineInvalidCopy(at: link, workspace: workspace))
+        XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+        let quarantined = try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: stage.path).first)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: stage.appendingPathComponent(quarantined).path), blob.path)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: blobs.path).isEmpty)
+
+        let outside = root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        XCTAssertThrowsError(try file.quarantineInvalidCopy(at: link, workspace: workspace))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), outside.path)
+    }
+
     func testLegacyWorkspaceLayoutAndImportsRemainReadOnly() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try seed(root.appendingPathComponent("models/.native"))

@@ -417,7 +417,9 @@ public enum NativeSpeechWorker {
         let total = files.reduce(Int64(0)) { $0 + Int64($1.bytes) }
         let progress = NativeAcquisitionProgress(total: total)
         for file in files {
-            let destination = try workspace.managed(stage.appendingPathComponent(file.path))
+            // The validator accepts existing shared-cache links only after
+            // checking their parent and immutable blob target.
+            let destination = stage.appendingPathComponent(file.path)
             if try file.quarantineInvalidCopy(at: destination, workspace: workspace) {
                 progress.value.completedUnitCount += Int64(file.bytes); continue
             }

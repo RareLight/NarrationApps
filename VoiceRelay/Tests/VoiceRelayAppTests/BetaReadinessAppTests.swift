@@ -309,6 +309,63 @@ private final class SetupProgressProbe: @unchecked Sendable {
     return true
 }
 
+@Test @MainActor func modelFolderSelectionSupersedesAnOfflineCheck() async throws {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        .appendingPathComponent("voicerelay-folder-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let suite = "voicerelay-folder-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let probe = SetupProgressProbe()
+    let model = AppModel(storage: betaAppStorage(root, "state"), defaults: defaults,
+        runtimeSetup: probe.run, runtimeInstalled: { _ in true })
+    model.startSpeechSetupValidation()
+    #expect(await awaitCondition { probe.calls == 1 })
+    #expect(!model.canManageSpeechRuntime)
+    #expect(model.canChooseModelStorage)
+    let chosen = root.appendingPathComponent("Models")
+    model.chooseModelStorage(.success(chosen))
+    #expect(model.runtimeBusy)
+    #expect(probe.calls == 1)
+    probe.finish()
+    #expect(await awaitCondition { probe.calls == 2 && !model.runtimeBusy })
+    #expect(model.runtimeProject.path == chosen.path)
+    #expect(defaults.string(forKey: "runtimeProject") == chosen.path)
+    #expect(probe.captured.last?.root.path == chosen.path)
+    #expect(FileManager.default.fileExists(atPath: chosen.appendingPathComponent(".narration-hub-cache-v1").path))
+    probe.finish()
+    await model.waitForRuntimeSetup()
+    #expect(model.speechRuntimeAvailable && model.modelFolderError == nil)
+
+    model.chooseModelStorage(.success(URL(fileURLWithPath: "/")))
+    await model.waitForRuntimeSetup()
+    #expect(model.modelFolderError != nil)
+    #expect(model.runtimeProject.path == chosen.path && model.speechRuntimeAvailable)
+    await model.shutdown()
+}
+
+@Test @MainActor func repairAndOfflineValidationKeepTypedSpeechErrorsVisible() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("voicerelay-setup-diagnostics-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let suite = "voicerelay-setup-diagnostics-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let offlineFailure = SpeechFailure(.workerExited, operation: .initialize)
+    let repairFailure = SpeechFailure(.memoryLimit, operation: .initialize)
+    let model = AppModel(storage: betaAppStorage(root, "state"), defaults: defaults, runtimeSetup: { install, _, _, _ in
+        throw install ? repairFailure : offlineFailure
+    }, runtimeInstalled: { _ in true })
+    model.startSpeechSetupValidation()
+    await model.waitForRuntimeSetup()
+    #expect(model.speechSetupFailureDetail == offlineFailure.localizedDescription)
+    #expect(model.canChooseModelStorage)
+    model.installSpeechRuntime()
+    await model.waitForRuntimeSetup()
+    #expect(model.speechSetupFailureDetail == repairFailure.localizedDescription)
+    #expect(model.canChooseModelStorage)
+    await model.shutdown()
+}
+
 @Test @MainActor func setupProgressCapturesSelectedModelRootAndClearsAfterSetup() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("voicerelay-setup-progress-\(UUID())")
     defer { try? FileManager.default.removeItem(at: root) }

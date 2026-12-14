@@ -5,6 +5,7 @@ import NarrationCore
 import NativeSpeech
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import Observation
 import VoiceRelayCore
 
@@ -59,6 +60,7 @@ struct ConfigurationView: View {
 
 struct VoiceModelSettingsView: View {
     @Bindable var model: AppModel
+    @State private var choosingModelFolder = false
     var body: some View {
         VStack(spacing: 0) {
             SpeechModelSettingsHeader(status: model.speechSetupStatus,
@@ -75,6 +77,9 @@ struct VoiceModelSettingsView: View {
                 download: model.installSpeechRuntime, cancel: model.cancelRuntimeSetup)
             Form {
             Section {
+                if let failure = model.speechSetupFailureDetail, !model.speechSetupHeaderPresented {
+                    InlineNotice(message: failure)
+                }
                 ScrollView(.horizontal) {
                     SpeechModelControls(settings: $model.preferences.modelSelection,
                         models: SpeechModel.allCases.filter { $0 != .soprano },
@@ -93,13 +98,16 @@ struct VoiceModelSettingsView: View {
             }
             Section {
                 ModelStorageSettings(root: model.runtimeProject, canManage: model.canManageSpeechRuntime,
-                    revision: model.modelStorageRevision, choose: model.chooseModelStorage,
+                    revision: model.modelStorageRevision, choose: { choosingModelFolder = true },
+                    canChooseFolder: model.canChooseModelStorage,
                     useDefault: model.useDefaultModelStorage,
                     changed: { model.runtimeVerificationFailed = false; model.runtimeTestResult = .untested; model.maybeAutoProcess() },
                     maintenance: model.modelStorage)
+                if let failure = model.modelFolderError { InlineNotice(message: failure) }
             } header: { SectionHelpHeader(title: "Downloaded models", explanation: "Manage cached models and choose a storage location.") }
             }.formStyle(.grouped)
         }
+        .fileImporter(isPresented: $choosingModelFolder, allowedContentTypes: [.folder], onCompletion: model.chooseModelStorage)
     }
 }
 
@@ -107,12 +115,20 @@ struct VoiceModelSettingsView: View {
 struct SpeechRuntimeOnboardingView: View {
     @Bindable var model: AppModel
     @Environment(\.dismissWindow) private var dismissWindow
+    @State private var choosingModelFolder = false
     var body: some View {
-        SpeechSetupOnboardingView(status: model.speechSetupStatus,
-            activity: model.runtimeBusy ? (model.runtimeInstalling ? .installing : .checking) : nil,
-            canInstall: model.canManageSpeechRuntime, install: model.installSpeechRuntime,
-            repair: model.installSpeechRuntime, chooseFolder: model.chooseModelStorage,
-            cancel: model.cancelRuntimeSetup, notNow: { dismissWindow() })
+        VStack(alignment: .leading, spacing: 0) {
+            SpeechSetupOnboardingView(status: model.speechSetupStatus,
+                activity: model.runtimeBusy ? (model.runtimeInstalling ? .installing : .checking) : nil,
+                canInstall: model.canManageSpeechRuntime, install: model.installSpeechRuntime,
+                repair: model.installSpeechRuntime, chooseFolder: { choosingModelFolder = true },
+                cancel: model.cancelRuntimeSetup, notNow: { if !choosingModelFolder { dismissWindow() } },
+                canChooseFolder: model.canChooseModelStorage)
+            if let failure = model.modelFolderError {
+                InlineNotice(message: failure).padding(.horizontal, 20).padding(.bottom, 16)
+            }
+        }
+        .fileImporter(isPresented: $choosingModelFolder, allowedContentTypes: [.folder], onCompletion: model.chooseModelStorage)
     }
 }
 

@@ -7,6 +7,7 @@ public struct SpeechSetupOnboardingView: View {
     public static let windowTitle = "Model Setup"
     private let activity: SpeechSetupActivity?
     private let canInstall: Bool
+    private let canChooseFolder: Bool
     private let install: () -> Void
     private let cancel: () -> Void
     private let notNow: () -> Void
@@ -19,8 +20,10 @@ public struct SpeechSetupOnboardingView: View {
     public init(status: SpeechSetupStatus, activity: SpeechSetupActivity?,
                 canInstall: Bool,
                 install: @escaping () -> Void, repair: @escaping () -> Void,
-                chooseFolder: @escaping () -> Void, cancel: @escaping () -> Void, notNow: @escaping () -> Void) {
+                chooseFolder: @escaping () -> Void, cancel: @escaping () -> Void, notNow: @escaping () -> Void,
+                canChooseFolder: Bool? = nil) {
         self.activity = activity; self.canInstall = canInstall
+        self.canChooseFolder = canChooseFolder ?? (canInstall && activity == nil)
         self.install = install; self.cancel = cancel; self.notNow = notNow
         self.status = status; self.chooseFolder = chooseFolder; self.repair = repair
     }
@@ -42,7 +45,7 @@ public struct SpeechSetupOnboardingView: View {
             }
             HStack(spacing: 8) {
                 Button("Choose Custom Model Folder…", action: chooseFolder)
-                    .disabled(!canInstall || activity != nil)
+                    .disabled(!canChooseFolder)
                 Spacer()
                 if activity == .installing {
                     Button("Cancel", action: cancel)

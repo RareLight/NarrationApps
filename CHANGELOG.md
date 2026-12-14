@@ -7,6 +7,10 @@ history only - they are not release or distribution acceptance.
 
 ## Unreleased
 
+- VoiceRelay opens the model-folder picker in the current window and shows
+  specific model setup errors in Settings. Model repair can resume interrupted
+  downloads from verified shared-cache files.
+
 - Libro can start and resume batches containing unpacked EPUB folders. Batch
   recovery stores captured cover images separately and verifies them on resume.
 - Libro and VoiceRelay can reopen narration review after cancellation, browse

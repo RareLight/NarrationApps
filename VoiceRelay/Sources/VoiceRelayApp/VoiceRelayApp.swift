@@ -286,6 +286,7 @@ final class AppModel {
     var runtimeInstalling = false
     var runtimeVerificationFailed = false
     var runtimeSetupProgress: ModelPreparationProgress?
+    var modelFolderError: String?
     @ObservationIgnored var speechSetupValidationStorage: SpeechSetupValidation?
     @ObservationIgnored var speechSetupActivationObserver: NSObjectProtocol?
     @ObservationIgnored var speechSetupObserverGeneration = 0

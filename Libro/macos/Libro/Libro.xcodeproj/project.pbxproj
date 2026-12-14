@@ -440,7 +440,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Libro Text-to-Speech";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.books";
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = "$(LIBRO_MARKETING_VERSION)";
+				MARKETING_VERSION = 2026.12.1;
 				NARRATION_INFO_PLIST_TEMPLATE = "$(SRCROOT)/App/Info.plist";
 				NARRATION_REPOSITORY_ROOT = "$(SRCROOT)/../../..";
 				PRODUCT_BUNDLE_IDENTIFIER = org.librotts.Libro;
@@ -539,7 +539,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Libro Text-to-Speech";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.books";
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = "$(LIBRO_MARKETING_VERSION)";
+				MARKETING_VERSION = 2026.12.1;
 				NARRATION_INFO_PLIST_TEMPLATE = "$(SRCROOT)/App/Info.plist";
 				NARRATION_REPOSITORY_ROOT = "$(SRCROOT)/../../..";
 				PRODUCT_BUNDLE_IDENTIFIER = org.librotts.Libro;
