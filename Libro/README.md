@@ -135,9 +135,10 @@ Audio levels are never normalized or adjusted. See
 
 ## Settings, storage and troubleshooting
 
-In **Settings → General → Settings and pronunciations**, choose **Export JSON…**
+In **Settings → General → Backup & Restore Settings**, choose **Export JSON…**
 to save Libro’s text size, voice, document options, CPU limit, output format,
-debug logging preference and the shared dictionary. **Import JSON…** lets
+debug logging preference and the shared dictionary. The save dialog opens in
+**Downloads**. **Import JSON…** lets
 you replace settings, pronunciations or both. Replacing pronunciations affects
 VoiceRelay too. Keep the file private. [Backup details and exclusions](../docs/PRONUNCIATION.md#settings-and-pronunciation-backups).
 

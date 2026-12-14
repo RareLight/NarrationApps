@@ -418,9 +418,10 @@ ordinary app with macOS; there is no separate background agent or daemon.
 Private legacy environments, customized state and published files are preserved
 in their existing locations and never silently imported.
 
-**Settings → General → Settings and pronunciations → Export JSON…** saves text size,
+**Settings → General → Backup & Restore Settings → Export JSON…** saves text size,
 voice, narration, transcript, article, automatic generation and debug logging
-preferences with the shared dictionary. **Import JSON…** lets you replace
+preferences with the shared dictionary. The save dialog opens in **Downloads**.
+**Import JSON…** lets you replace
 either part or both. Check the automation and archive choices before importing.
 The dictionary also affects Libro. Publishing, VoiceServer, login startup and
 the Reading List location stay local. [Backup details and exclusions](../../docs/PRONUNCIATION.md#settings-and-pronunciation-backups).

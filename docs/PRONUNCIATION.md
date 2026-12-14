@@ -29,8 +29,9 @@ state and do not read the user's dictionary.
 ## Settings and pronunciation backups
 
 1. Finish any pending edits in **Pronunciation**. In **Settings → General →
-   Settings and pronunciations**, choose **Export JSON…**. Save a separate file
-   for each app whose settings you want to keep.
+   Backup & Restore Settings**, choose **Export JSON…**. The save dialog opens
+   in **Downloads**. You can choose another folder. Save a separate file for
+   each app whose settings you want to keep.
 2. On the destination Mac, choose **Import JSON…** and open the file. Review
    the settings and entry counts. Clear either checkbox to keep that part
    unchanged. A file from the other app offers only shared pronunciations.

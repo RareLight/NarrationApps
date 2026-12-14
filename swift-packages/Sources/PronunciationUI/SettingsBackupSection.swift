@@ -37,7 +37,7 @@ public struct SettingsBackupSection<Preferences: BackupPreferences>: View {
             if let status { Text(status).foregroundStyle(.secondary) }
             if let failure { Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
         } header: {
-            SettingsSectionHeader(title: "Settings and pronunciations",
+            SettingsSectionHeader(title: "Backup & Restore Settings",
                 explanation: "Export this app’s preferences and the saved dictionary shared by both apps. Keep the JSON private. It may include names, document titles and voice instructions. Folders, models, recordings, credentials, Publishing, VoiceServer and login settings stay on this Mac.")
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json]) { result in
@@ -70,6 +70,7 @@ public struct SettingsBackupSection<Preferences: BackupPreferences>: View {
         guard let window = NSApp.keyWindow else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
+        panel.directoryURL = .downloadsDirectory
         panel.nameFieldStringValue = "\(Preferences.application.rawValue) Settings.json"
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }

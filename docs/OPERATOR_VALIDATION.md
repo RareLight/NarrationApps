@@ -478,8 +478,9 @@ separate from automated fixture tests.
   Try competing edits: Reload/conflict handling
   must preserve saved work. Edit during speech: current work retains its snapshot,
   and the next batch/article adopts the change. Restore temporary test entries afterward.
-  In an isolated account, use **General → Settings and pronunciations** in each
-  app. Export, change settings and rules, cancel an import, then restore each
+  In an isolated account, use **General → Backup & Restore Settings** in each
+  app. Confirm **Export JSON…** opens in **Downloads** even after saving to
+  another folder. Change settings and rules, cancel an import, then restore each
   part separately and together. Verify persistence after relaunch, dictionary-only
   import from the other app, conflict handling and unchanged server and folder choices.
 - [ ] **B02 — Libro priority.** Start a long VoiceRelay job, then generate in
