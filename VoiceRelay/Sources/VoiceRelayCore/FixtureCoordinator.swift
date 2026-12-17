@@ -345,6 +345,55 @@ public actor FixtureCoordinator {
             if context?.finishAfterStop != true { child.cancel() }
         }
     }
+    /// Both recovered and fresh chunks contribute to the exact same encoded
+    /// timeline. Only the caller owns checkpoint boundaries and synthesis counts.
+    private struct VerifiedChunks {
+        private var artifacts: [LosslessArtifact] = []
+        private var texts: [String] = []
+        private var counts: [Int] = []
+
+        mutating func append(_ checkpoint: ChunkCheckpoint, gapSeconds: Double) {
+            artifacts += NativeMLXBackend.assemblyArtifacts(for: checkpoint.request, result: checkpoint.result, gapSeconds: gapSeconds)
+            texts.append(checkpoint.request.preparedUtterance?.text ?? checkpoint.request.text)
+            counts.append(checkpoint.result.artifacts.count)
+        }
+
+        func finalize(_ episode: Episode, article: SemanticArticle, plan: NarrationPlan,
+                      encoded: URL, processor: AudioProcessor, cpu: SpeechCPUContext?, fingerprint: String) async throws -> Episode {
+            var e = episode
+            let p = e.settings
+            let directory = encoded.deletingLastPathComponent()
+            let (originalInfo, timeline) = try await SpeechCPUContext.run(cpu) {
+                var timeline: [AudioOutput.AudioSegmentTiming] = []
+                let (_, info) = try processor.encode(artifacts, in: directory) { timeline = $0 }
+                return (info, timeline)
+            }
+            let (chapters, chapterNotice) = try EpisodeChapters.make(plan: plan, artifactCounts: counts, timeline: timeline)
+            if let notes = plan.showNotes {
+                var body = ShowNotesText.plainText(summary: notes.summary, sourceTitle: article.sourceName,
+                    sourceURL: (article.archivedCopy == nil ? (article.canonicalURL ?? article.finalURL) : article.originalURL).absoluteString,
+                    chapters: chapters.map { ($0.title, $0.startTime) }, links: notes.links)
+                if let chapterNotice, body.utf8.count + chapterNotice.utf8.count + 2 <= ShowNotesText.maximumBytes {
+                    body += "\n\n" + chapterNotice
+                }
+                try await AudioMetadataWriter.finalize(url: encoded, format: "m4a",
+                    metadata: .init(title: article.title, notes: body, chapters: chapters), duration: originalInfo.duration)
+            }
+            let (info, encodedHash) = try await SpeechCPUContext.run(cpu) {
+                let info = try processor.probe(encoded, final: true)
+                try processor.decode(encoded)
+                return (info, try Files.hash(encoded, description: "encoded audio"))
+            }
+            e.info = info; e.encodedHash = encodedHash
+            e.showNotes = plan.showNotes; e.chapters = chapters; e.showNotesAudioHash = encodedHash
+            e.transcript = p.publishTranscripts == true ? try EpisodeTranscript.make(texts: texts,
+                artifactCounts: counts, timeline: timeline, language: p.language, audioHash: encodedHash) : nil
+            e.transcriptReferences = nil
+            e.synthesisFingerprint = fingerprint
+            return e
+        }
+    }
+
     private nonisolated static func execute(root: URL, imported: PrototypeProfile?, backend: any TTSBackend, review: ReviewedSource? = nil,
                                             storage: ManagedSpeechStorage? = nil, delivery: DeliverySettings? = nil,
                                             speechVoice: String? = nil, speechSpeed: Double? = nil, articleID: String? = nil,
@@ -583,17 +632,14 @@ public actor FixtureCoordinator {
             if !encodedValid {
                 e.stage = .synthesizing; try store.save(e); progress(.synthesizing, 0, plan.chunks.count)
                 var prepared = false
-                var artifacts: [LosslessArtifact] = []
-                var transcriptTexts: [String] = [], transcriptArtifactCounts: [Int] = []
+                var chunks = VerifiedChunks()
                 var pending: Task<ChunkCheckpoint, any Error>?
                 var pendingIndex = 0
                 func commitPending() async throws {
                     guard let task = pending else { return }
                     defer { pending = nil }
                     let cp = try await task.value
-                    artifacts += NativeMLXBackend.assemblyArtifacts(for: cp.request, result: cp.result, gapSeconds: p.gapSeconds)
-                    transcriptTexts.append(cp.request.preparedUtterance?.text ?? cp.request.text)
-                    transcriptArtifactCounts.append(cp.result.artifacts.count)
+                    chunks.append(cp, gapSeconds: p.gapSeconds)
                     syntheses += 1
                     try boundary(.chunkCommitted)
                     progress(.synthesizing, pendingIndex + 1, plan.chunks.count)
@@ -629,9 +675,7 @@ public actor FixtureCoordinator {
                         if let cp = checkpoint {
                             do { try await commitPending() }
                             catch let suspension as SpeechCheckpointSuspension { position = suspension.index; continue }
-                            artifacts += NativeMLXBackend.assemblyArtifacts(for: cp.request, result: cp.result, gapSeconds: p.gapSeconds)
-                            transcriptTexts.append(cp.request.preparedUtterance?.text ?? cp.request.text)
-                            transcriptArtifactCounts.append(cp.result.artifacts.count)
+                            chunks.append(cp, gapSeconds: p.gapSeconds)
                             progress(.synthesizing, chunk.index + 1, plan.chunks.count)
                             position += 1
                             continue
@@ -693,34 +737,8 @@ public actor FixtureCoordinator {
                 }
                 try await handoffSpeech()
                 e.stage = .encoding; try store.save(e); progress(.encoding, plan.chunks.count, plan.chunks.count)
-                let capturedArtifacts = artifacts
-                let (originalInfo, timeline) = try await SpeechCPUContext.run(backend.cpuWork(for: e.id)) {
-                    var timeline: [AudioOutput.AudioSegmentTiming] = []
-                    let (_, info) = try processor.encode(capturedArtifacts, in: directory) { timeline = $0 }
-                    return (info, timeline)
-                }
-                let (chapters, chapterNotice) = try EpisodeChapters.make(plan: plan, artifactCounts: transcriptArtifactCounts, timeline: timeline)
-                if let notes = plan.showNotes {
-                    var body = ShowNotesText.plainText(summary: notes.summary, sourceTitle: article.sourceName,
-                        sourceURL: (article.archivedCopy == nil ? (article.canonicalURL ?? article.finalURL) : article.originalURL).absoluteString,
-                        chapters: chapters.map { ($0.title, $0.startTime) }, links: notes.links)
-                    if let chapterNotice, body.utf8.count + chapterNotice.utf8.count + 2 <= ShowNotesText.maximumBytes {
-                        body += "\n\n" + chapterNotice
-                    }
-                    try await AudioMetadataWriter.finalize(url: encoded, format: "m4a",
-                        metadata: .init(title: article.title, notes: body, chapters: chapters), duration: originalInfo.duration)
-                }
-                let (info, encodedHash) = try await SpeechCPUContext.run(backend.cpuWork(for: e.id)) {
-                    let info = try processor.probe(encoded, final: true)
-                    try processor.decode(encoded)
-                    return (info, try Files.hash(encoded, description: "encoded audio"))
-                }
-                e.info = info; e.encodedHash = encodedHash
-                e.showNotes = plan.showNotes; e.chapters = chapters; e.showNotesAudioHash = encodedHash
-                e.transcript = p.publishTranscripts == true ? try EpisodeTranscript.make(texts: transcriptTexts,
-                    artifactCounts: transcriptArtifactCounts, timeline: timeline, language: p.language, audioHash: e.encodedHash!) : nil
-                e.transcriptReferences = nil
-                e.synthesisFingerprint = inputFingerprint
+                e = try await chunks.finalize(e, article: article, plan: plan, encoded: encoded, processor: processor,
+                                              cpu: backend.cpuWork(for: e.id), fingerprint: inputFingerprint)
             }
             try await handoffSpeech()
             let publicationSource = placedAudioValid ? destination : encoded

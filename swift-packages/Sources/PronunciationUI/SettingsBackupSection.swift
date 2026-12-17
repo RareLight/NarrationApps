@@ -104,6 +104,7 @@ private struct SettingsImportReview<Preferences: BackupPreferences>: View {
     @State private var settings = true
     @State private var pronunciations = true
 
+    private var includesPronunciations: Bool { pronunciations && item.previous != nil }
     private var includesSettings: Bool { settings && item.backup.preferences != nil }
 
     private var choices: some View {
@@ -120,9 +121,15 @@ private struct SettingsImportReview<Preferences: BackupPreferences>: View {
             } else {
                 Text("Only the shared pronunciations can be imported from the other app.")
             }
-            Toggle("Replace shared pronunciations", isOn: $pronunciations)
-            Text("Both apps share this dictionary. Importing replaces all \(item.previous.dictionary.entries.count) saved entries with \(item.backup.pronunciations.count) entries from the file.")
-                .foregroundStyle(.secondary)
+            if let previous = item.previous {
+                Toggle("Replace shared pronunciations", isOn: $pronunciations)
+                Text("Both apps share this dictionary. Importing replaces all \(previous.dictionary.entries.count) saved entries with \(item.backup.pronunciations.count) entries from the file.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Toggle("Replace shared pronunciations", isOn: .constant(false)).disabled(true)
+                Text("The saved dictionary could not be read. You can import settings and leave shared pronunciations untouched.")
+                    .foregroundStyle(.secondary)
+            }
             if !canImport { Text(SettingsBackupError.busy.localizedDescription) }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -140,8 +147,8 @@ private struct SettingsImportReview<Preferences: BackupPreferences>: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Import", role: .destructive) { confirm(includesSettings, pronunciations) }
-                    .disabled(!canImport || (!pronunciations && !includesSettings))
+                Button("Import", role: .destructive) { confirm(includesSettings, includesPronunciations) }
+                    .disabled(!canImport || (!includesPronunciations && !includesSettings))
             }
         }
         .padding(20)

@@ -48,6 +48,15 @@ and `SchedulingTests.swift` cover pause/resume, releasing background admission,
 reordered execution, late/stale Skip, output preservation, stopped paused waiters
 and cancellation accounting after a reorder, using isolated fake workers only.
 
+## Complexity and recovery regressions
+
+| Owner | Synthetic checks |
+| --- | --- |
+| VoiceRelay core and app | `CoreTests` counts planning admissions before dispatch and across a drain. `ProcessingTests` changes the launch queue during suspension. `ArticleDuplicateTests` compares group changes with full grouping and counts unrelated retirement candidates. `DeliveryTests` covers mixed checkpoint transcripts and feed retry decisions. |
+| LibroCore and ProcessingPipeline | `QueueIntakePolicyTests` covers 999–1,001 documents, skip decisions and active ordering. `LibroBatchRecoveryTests` rejects an oversized request before reading missing input. |
+| DocumentProcessing and NarrationCore | `PreparationAdmissionTests` checks caption membership through 10,000 pages. `PDFContinuationTests` distinguishes expansion limits from malformed source ranges. |
+| PronunciationUI | `PronunciationUITests` exercises invalidation through 500 entries. `SettingsBackupTests` covers unreadable local data, cross-app limitations and replacement conflicts. |
+
 ## Performance and native safety
 
 Harness source paths in this section are relative to `swift-packages/`.

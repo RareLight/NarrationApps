@@ -946,6 +946,28 @@ public struct DeliveryLedger: Codable, Sendable, Equatable {
     var serverFeedUnsafe: Bool?
     var reconciledQueueIDs: [String]?
     public init() {}
+    func feedDue(hasContent: Bool, force: Bool, now: Date) -> Bool {
+        guard hasContent, remoteFeedPending || lastUploadedFeedHash == nil, serverFeedUnsafe != true else { return false }
+        guard !force, feedAttempts > 0, let previous = lastAttemptAt else { return true }
+        return now >= previous + FixtureCoordinator.deliveryBackoff(feedAttempts)
+    }
+
+    /// Apply only after a confirmed feed write. A failed write must preserve the
+    /// previous membership and destination proof for retirement.
+    mutating func confirmPublication(_ feed: Data, published: [Episode], settingsHash: String, attemptedAt: Date) {
+        lastPublishedAt = Date()
+        lastUploadedFeedHash = Files.hash(feed)
+        lastPublishedAudioHashes = Dictionary(uniqueKeysWithValues: published.compactMap { episode in
+            guard episode.delivery?.status == .uploaded, let hash = episode.audioHash else { return nil }
+            return (episode.id, hash)
+        })
+        lastPublishedSettingsHash = settingsHash
+        remoteFeedPending = false
+        feedAttempts = 0
+        lastError = nil
+        lastAttemptAt = attemptedAt
+        reconciledFeed = feed; reconciledFeedETag = nil
+    }
     public static func fileURL(stateRoot: URL) -> URL { stateRoot.appendingPathComponent("private/delivery.json") }
     public static func load(stateRoot: URL, preserveCorrupt: Bool = true) throws -> DeliveryLedger {
         let url = fileURL(stateRoot: stateRoot)
@@ -1330,8 +1352,7 @@ extension FixtureCoordinator {
         let hasFeedContent = settings.podcastCoverDigest != nil || !published.isEmpty || ledger.reconciledFeed != nil
             || !(ledger.preservedServerItems ?? []).isEmpty || !ledger.pendingRemoteDeletes.isEmpty
         let feedPending = hasFeedContent && (ledger.remoteFeedPending || ledger.lastUploadedFeedHash == nil)
-        let feedDue = feedPending && (force || ledger.feedAttempts == 0 || ledger.lastAttemptAt == nil
-            || now >= ledger.lastAttemptAt! + Self.deliveryBackoff(ledger.feedAttempts))
+        let feedDue = ledger.feedDue(hasContent: hasFeedContent, force: force, now: now)
         let deletesDue = !feedPending && !ledger.pendingRemoteDeletes.isEmpty
         guard force || mediaDue || feedDue || deletesDue else {
             try releaseTemporaryAudio(storage: storage, settings: settings, continueOnFailure: true, debugLog: debugLog)
@@ -1518,47 +1539,32 @@ extension FixtureCoordinator {
             }
             // Feed update gates remote deletes: a failed upload never strands listed media.
             // feedAttempts backs off retries of a failed upload; fresh pending work is due.
-            if hasFeedContent && (ledger.remoteFeedPending || ledger.lastUploadedFeedHash == nil) && ledger.serverFeedUnsafe != true {
-                let feedDue = force || ledger.feedAttempts == 0 || ledger.lastAttemptAt == nil
-                    || now >= ledger.lastAttemptAt! + Self.deliveryBackoff(ledger.feedAttempts)
-                if feedDue {
-                    do {
-                        if let digest = settings.podcastCoverDigest {
-                            try await client.confirmPodcastArtwork(digest, store: artworkStore ?? .application("VoiceRelay"))
-                        }
-                        try Task.checkCancellation()
-                        let channel = try RemoteChannel(settings: settings, previousFeed: ledger.reconciledFeed)
-                        let published = try store.published()
-                        let feed = try RSS.renderReconciledRemote(published, channel: channel, preserved: ledger.preservedServerItems ?? [])
-                        let etag = ledger.reconciledFeedETag.flatMap { Self.strongETag($0) ? $0 : nil }
-                        if etag == nil {
-                            let current = try await client.readRecoveryFeed()
-                            guard current == ledger.reconciledFeed else { throw DeliveryError.retryable("The server feed changed; reconciliation will retry before publishing it.") }
-                        }
-                        try await client.publishFeed(feed, ifMatch: etag, onlyIfMissing: ledger.reconciledFeed == nil)
-                        ledger.lastPublishedAt = Date()
-                        ledger.lastUploadedFeedHash = Files.hash(feed)
-                        ledger.lastPublishedAudioHashes = Dictionary(uniqueKeysWithValues: published.compactMap { episode in
-                            guard episode.delivery?.status == .uploaded, let hash = episode.audioHash else { return nil }
-                            return (episode.id, hash)
-                        })
-                        ledger.lastPublishedSettingsHash = try settings.publicationHash()
-                        ledger.remoteFeedPending = false
-                        ledger.feedAttempts = 0
-                        ledger.lastError = nil
-                        ledger.lastAttemptAt = now
-                        ledger.reconciledFeed = feed; ledger.reconciledFeedETag = nil
-                        try ledger.save(stateRoot: root)
-                        result.feedUploaded = true
-                    } catch let error as CancellationError {
-                        throw error
-                    } catch {
-                        debugLog?.recordFailure(error)
-                        ledger.lastError = Self.deliveryNotice(error)
-                        ledger.feedAttempts += 1
-                        ledger.lastAttemptAt = now
-                        try ledger.save(stateRoot: root)
+            if ledger.feedDue(hasContent: hasFeedContent, force: force, now: now) {
+                do {
+                    if let digest = settings.podcastCoverDigest {
+                        try await client.confirmPodcastArtwork(digest, store: artworkStore ?? .application("VoiceRelay"))
                     }
+                    try Task.checkCancellation()
+                    let channel = try RemoteChannel(settings: settings, previousFeed: ledger.reconciledFeed)
+                    let published = try store.published()
+                    let feed = try RSS.renderReconciledRemote(published, channel: channel, preserved: ledger.preservedServerItems ?? [])
+                    let etag = ledger.reconciledFeedETag.flatMap { Self.strongETag($0) ? $0 : nil }
+                    if etag == nil {
+                        let current = try await client.readRecoveryFeed()
+                        guard current == ledger.reconciledFeed else { throw DeliveryError.retryable("The server feed changed; reconciliation will retry before publishing it.") }
+                    }
+                    try await client.publishFeed(feed, ifMatch: etag, onlyIfMissing: ledger.reconciledFeed == nil)
+                    ledger.confirmPublication(feed, published: published, settingsHash: try settings.publicationHash(), attemptedAt: now)
+                    try ledger.save(stateRoot: root)
+                    result.feedUploaded = true
+                } catch let error as CancellationError {
+                    throw error
+                } catch {
+                    debugLog?.recordFailure(error)
+                    ledger.lastError = Self.deliveryNotice(error)
+                    ledger.feedAttempts += 1
+                    ledger.lastAttemptAt = now
+                    try ledger.save(stateRoot: root)
                 }
             }
             let retired = try retireConfirmedDuplicates()

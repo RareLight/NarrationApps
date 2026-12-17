@@ -221,7 +221,10 @@ final class IntakeModel {
     var describeImages = UserDefaults.standard.object(forKey: "LibroDescribeImages") as? Bool ?? true {
         didSet { UserDefaults.standard.set(describeImages, forKey: "LibroDescribeImages") }
     }
-    var activeBatch: BatchRequest?
+    private var activeDocuments = ActiveDocumentIndex([])
+    var activeBatch: BatchRequest? {
+        didSet { activeDocuments = ActiveDocumentIndex(activeBatch?.documents ?? []) }
+    }
     var queueControl: BatchQueueControl?
     var queueState: BatchQueueState?
     var batchOrder: [UUID] = []
@@ -253,11 +256,13 @@ final class IntakeModel {
     var playingDocument: UUID?
     var reopenWindow: (() -> Void)?
     var isGenerating: Bool { activeBatch != nil }
-    var activeIDs: Set<UUID> { Set(activeBatch?.documents.map(\.id) ?? []) }
-    var candidates: [InputDocument] { documents.filter { !activeIDs.contains($0.id) && !skippedExisting.contains($0.id) && (outcomes[$0.id] == nil || retryQueued.contains($0.id)) } }
+    var activeIDs: Set<UUID> { activeDocuments.ids }
+    var candidates: [InputDocument] {
+        let active = activeIDs
+        return documents.filter { !active.contains($0.id) && !skippedExisting.contains($0.id) && (outcomes[$0.id] == nil || retryQueued.contains($0.id)) }
+    }
     var displayedDocuments: [InputDocument] {
-        let active = Dictionary(uniqueKeysWithValues: (activeBatch?.documents.map(\.input) ?? []).map { ($0.id, $0) })
-        return batchOrder.compactMap { active[$0] } + documents.filter { !activeIDs.contains($0.id) }
+        activeDocuments.displayed(order: batchOrder, documents: documents)
     }
     var hasFinished: Bool { !outcomes.isEmpty || !skippedExisting.isEmpty }
     var selectedDocument: InputDocument? { selection.count == 1 ? displayedDocuments.first { selection.contains($0.id) } : nil }
@@ -1038,6 +1043,7 @@ final class IntakeModel {
                 }
                 guard let selection = QueueProcessingSelection(plans: plans, choice: choice) else { return }
                 try Task.checkCancellation()
+                try selection.validateSize()
                 if selection.documents.isEmpty {
                     skippedExisting.formUnion(selection.skipped)
                     retryQueued.subtract(selection.skipped)
@@ -1113,7 +1119,7 @@ final class IntakeModel {
                     if summary.cancelled, outcome.state == .cancelled { retryQueued.insert(outcome.id) }
                     if outcome.state == .published {
                         outputScopes[outcome.id] = outputScope
-                        savedNames[outcome.id] = request.documents.first { $0.id == outcome.id }?.relativeOutput
+                        savedNames[outcome.id] = activeDocuments.plans[outcome.id]?.relativeOutput
                     }
                 }
                 batchSummary = summary
@@ -1251,12 +1257,12 @@ final class IntakeModel {
 
     func outputName(_ document: InputDocument) -> String {
         if outcomes[document.id]?.state == .published, !retryQueued.contains(document.id), let name = savedNames[document.id] { return name }
-        return activeBatch?.documents.first { $0.id == document.id }?.relativeOutput ?? names[document.id] ?? BatchPlanner.defaultOutput(document, format: outputFormat)
+        return activeDocuments.plans[document.id]?.relativeOutput ?? names[document.id] ?? BatchPlanner.defaultOutput(document, format: outputFormat)
     }
 
     func outputDestinationHint(_ document: InputDocument) -> String {
         if let outcome = outcomes[document.id], outcome.state == .published, !retryQueued.contains(document.id) { return outcome.destination.path }
-        if let plan = activeBatch?.documents.first(where: { $0.id == document.id }) ?? planned.first(where: { $0.id == document.id }) { return plan.destination.path }
+        if let plan = activeDocuments.plans[document.id] ?? planned.first(where: { $0.id == document.id }) { return plan.destination.path }
         return output?.url?.appendingPathComponent(outputName(document)).path ?? "Choose an output folder"
     }
 

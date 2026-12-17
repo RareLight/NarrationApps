@@ -30,6 +30,9 @@ Kokoro, Soprano, Qwen3-TTS, Chatterbox Turbo or Orpheus. Your original documents
    to choose an output folder, and edit output names in the queue if needed.
 4. Press the green **Start** control, or **Start Queue** (⌘⇧G). If files already
    exist, choose **Overwrite Existing**, **Skip Existing** or **Cancel**.
+   Each batch can generate up to 1,000 documents after skipped files are
+   excluded. For larger imports, remove some queued documents and add them
+   again after the first batch finishes.
 5. Play finished audio from its row or reveal it in Finder.
 
 Fresh settings start with **Kokoro (Recommended)** and **Heart at 1.0×**. Model, voice and speed are remembered for the next launch. Changes made during a

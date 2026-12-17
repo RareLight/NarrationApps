@@ -7,6 +7,30 @@ import ProcessingPipeline
 @testable import PronunciationUI
 
 @MainActor final class PronunciationUITests: XCTestCase {
+    func testDictionaryFollowsDraftAndInvalidatesFailedValidation() throws {
+        for size in [50, 100, 250, 500] {
+            let draft = (0..<size).map { PronunciationEntry(word: "Sample name \($0)", spelling: "sample name") }
+            let editor = PronunciationEditor(inertEntries: draft)
+            let original = try XCTUnwrap(editor.dictionary)
+            for _ in 0..<10 {
+                XCTAssertEqual(editor.dictionary?.fingerprint, original.fingerprint)
+                XCTAssertNil(editor.validationError)
+            }
+            var entry = draft[0]
+            entry.spelling = ""
+            editor.update(entry)
+            XCTAssertNil(editor.dictionary)
+            XCTAssertEqual(editor.validationError as? PronunciationError, .invalidEntry)
+            entry.spelling = "updated"
+            editor.update(entry)
+            XCTAssertNotEqual(try XCTUnwrap(editor.dictionary).fingerprint, original.fingerprint)
+            let blank = editor.add()
+            XCTAssertEqual(editor.dictionary?.entries.count, size)
+            editor.remove(id: blank)
+            XCTAssertNil(editor.validationError)
+        }
+    }
+
     func testPreviewKeepsTheCapturedAppWorkerOwner() async throws {
         let base = try root().resolvingSymlinksInPath()
         let owner = try SpeechWorkCoordinator(owner: .voiceRelay,

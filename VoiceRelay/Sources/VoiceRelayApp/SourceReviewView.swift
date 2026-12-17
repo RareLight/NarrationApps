@@ -9,6 +9,7 @@ import VoiceRelayCore
 
 @MainActor @Observable
 final class SourceReviewModel {
+    private let duplicateIndex = ReadingListDuplicateIndex()
     var catalog = ReadingListCatalog() {
         didSet {
             let inventoryChanged = oldValue.entries != catalog.entries || oldValue.currentIDs != catalog.currentIDs
@@ -16,7 +17,7 @@ final class SourceReviewModel {
                 catalogRevision = UUID()
                 articleSourceKeys = Dictionary(uniqueKeysWithValues: catalog.entries.map { ($0.id, FixtureCoordinator.articleSourceKey($0.url)) })
             }
-            if inventoryChanged || !catalog.hasSameDuplicateEvidence(as: oldValue) { duplicateStatuses = catalog.duplicateStatuses }
+            if inventoryChanged || !catalog.hasSameDuplicateEvidence(as: oldValue) { duplicateStatuses = duplicateIndex.statuses(for: catalog) }
         }
     }
     @ObservationIgnored private(set) var catalogRevision = UUID()

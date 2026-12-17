@@ -11,12 +11,32 @@ public struct QueueProcessingSelection: Sendable {
     public let skipped: Set<UUID>
     public let replaceExisting: Bool
 
+    public func validateSize() throws {
+        try LibroBatchRecovery.validateSize(documents.count)
+    }
+
     public init?(plans: [PlannedDocument], choice: ExistingOutputChoice) {
         guard choice != .cancel else { return nil }
         replaceExisting = choice == .overwrite
         let skippedIDs = choice == .skip ? Set(plans.filter(\.replacesExisting).map(\.id)) : []
         skipped = skippedIDs
         documents = plans.filter { !skippedIDs.contains($0.id) }
+    }
+}
+
+/// Immutable membership for the lifetime of a captured batch. Reordering
+/// changes only the presentation order, never the captured inputs.
+public struct ActiveDocumentIndex: Sendable {
+    public let ids: Set<UUID>
+    public let plans: [UUID: PlannedDocument]
+
+    public init(_ documents: [PlannedDocument]) {
+        plans = Dictionary(uniqueKeysWithValues: documents.map { ($0.id, $0) })
+        ids = Set(plans.keys)
+    }
+
+    public func displayed(order: [UUID], documents: [InputDocument]) -> [InputDocument] {
+        order.compactMap { plans[$0]?.input } + documents.filter { !ids.contains($0.id) }
     }
 }
 

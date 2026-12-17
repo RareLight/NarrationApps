@@ -2,6 +2,30 @@ import XCTest
 @testable import LibroCore
 
 final class QueueIntakePolicyTests: XCTestCase {
+    func testLimitAppliesAfterSkippingAndIndexPreservesOrder() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("keep".utf8).write(to: root.appendingPathComponent("0.wav"))
+        let inputs = (0...1000).map { index in
+            InputDocument(source: root.appendingPathComponent("\(index).txt"), kind: .text, relativePath: "\(index).txt")
+        }
+        let plans = try BatchPlanner.plan(inputs, output: root, format: .wav)
+        let skip = try XCTUnwrap(QueueProcessingSelection(plans: plans, choice: .skip))
+        XCTAssertEqual(skip.documents.count, 1000)
+        XCTAssertNoThrow(try skip.validateSize())
+        XCTAssertNoThrow(try QueueProcessingSelection(plans: Array(plans.prefix(999)), choice: .overwrite)?.validateSize())
+        XCTAssertThrowsError(try QueueProcessingSelection(plans: plans, choice: .overwrite)?.validateSize())
+        for size in [100, 500, 1000] {
+            let jobs = Array(skip.documents.prefix(size))
+            let active = ActiveDocumentIndex(jobs)
+            let order = jobs.reversed().map(\.id)
+            XCTAssertEqual(active.displayed(order: order, documents: inputs).map(\.id),
+                           order + [inputs[0].id] + inputs.dropFirst(size + 1).map(\.id))
+            XCTAssertEqual(active.ids.count, size)
+        }
+    }
+
     func testProcessingChoicesKeepExistingFilesUntilExplicitOverwrite() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

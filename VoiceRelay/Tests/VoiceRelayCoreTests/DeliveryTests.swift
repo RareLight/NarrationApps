@@ -2544,3 +2544,37 @@ func duplicateReplacementKeepsOldServerAudioUntilNewFeedIsConfirmed(failure: Str
     }
     #expect(try await coordinator.catalog(stateRoot: storage.stateRoot).inactiveDuplicateIDs == [oldEntry.id])
 }
+
+@Test func feedRetryHonorsUnsafeStateAndConfirmedMembership() throws {
+    var ledger = DeliveryLedger()
+    let now = Date(timeIntervalSince1970: 12345)
+    ledger.feedAttempts = 1
+    ledger.lastAttemptAt = now
+    #expect(!ledger.feedDue(hasContent: true, force: false, now: now))
+    #expect(ledger.feedDue(hasContent: true, force: false, now: now + 60))
+    ledger.serverFeedUnsafe = true
+    #expect(!ledger.feedDue(hasContent: true, force: true, now: now))
+    ledger.serverFeedUnsafe = false
+    let bytes = Data("fixture".utf8)
+    ledger.confirmPublication(bytes, published: [], settingsHash: "fixture", attemptedAt: now)
+    #expect(ledger.lastPublishedAudioHashes == [:])
+    #expect(ledger.reconciledFeed == bytes && ledger.lastUploadedFeedHash == Files.hash(bytes))
+    #expect(!ledger.feedDue(hasContent: true, force: true, now: now))
+}
+
+@Test func mixedCheckpointReusePreservesTranscriptTimeline() async throws {
+    let root = try deliveryTemporary(); defer { try? FileManager.default.removeItem(at: root) }
+    let first = try deliveryStorage(root: root.appendingPathComponent("fresh"))
+    let second = try deliveryStorage(root: root.appendingPathComponent("resumed"))
+    let fresh = try await transcriptReview("mixed", storage: first)
+    do {
+        _ = try await transcriptReview("mixed", storage: second, interruptAfter: .chunkCommitted)
+        Issue.record("Expected checkpoint interruption")
+    } catch let error as RelayError { #expect(error == .interrupted) }
+    let resumed = try await FixtureCoordinator().runReviewed(root: second.stateRoot, review: deliveryReview("mixed"),
+        backend: DeliveryTestBackend(), storage: second, delivery: deliverySettings())
+    #expect(resumed.synthesizedChunks == fresh.synthesizedChunks - 1)
+    #expect(try #require(resumed.episode.transcript).vtt == fresh.episode.transcript?.vtt)
+    #expect(resumed.episode.chapters == fresh.episode.chapters)
+    #expect(resumed.episode.info?.duration == fresh.episode.info?.duration)
+}

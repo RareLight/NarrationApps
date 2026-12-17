@@ -40,7 +40,7 @@ struct SettingsBackupTests {
         _ = try store.save(entries: [], expectedRevision: store.load().revision)
         await editor.reload()
         let review = try SettingsImport<Preferences>(from: url, store: store)
-        #expect(review.previous.dictionary.entries.isEmpty)
+        #expect(review.previous?.dictionary.entries.isEmpty == true)
         try Data("changed".utf8).write(to: url)
         var applied: Preferences?
         try await review.restore(settings: true, pronunciations: true, editor: editor) { applied = $0 }
@@ -71,7 +71,7 @@ struct SettingsBackupTests {
         try export()
         let editor = PronunciationEditor(store: store)
         let review = try SettingsImport<Preferences>(from: url, store: store)
-        _ = try store.save(entries: [], expectedRevision: review.previous.revision)
+        _ = try store.save(entries: [], expectedRevision: try #require(review.previous).revision)
         await #expect(throws: PronunciationError.conflict) {
             try await review.restore(settings: true, pronunciations: true, editor: editor) { _ in Issue.record("Applied on conflict") }
         }
@@ -84,6 +84,28 @@ struct SettingsBackupTests {
         #expect(editor.dirty && editor.entries.first?.word == "Unfinished")
         #expect(try store.load().dictionary.entries.isEmpty)
         await editor.reload(discardChanges: true)
+    }
+
+    @Test @MainActor func damagedLocalDictionaryAllowsOnlySameAppSettings() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try export()
+        let editor = PronunciationEditor(store: store)
+        for damaged in [Data("broken".utf8), Data(#"{"version":99,"entries":[]}"#.utf8), Data(repeating: 32, count: 1_048_577)] {
+            try damaged.write(to: store.file)
+            let review = try SettingsImport<Preferences>(from: url, store: store)
+            var applied: Preferences?
+            await #expect(throws: SettingsBackupError.self) {
+                try await review.restore(settings: true, pronunciations: true, editor: editor) { _ in Issue.record("Unsafe restore") }
+            }
+            try await review.restore(settings: true, pronunciations: false, editor: editor) { applied = $0 }
+            #expect(applied == Preferences())
+            #expect(throws: SettingsBackupError.self) { try SettingsImport<OtherPreferences>(from: url, store: store) }
+            #expect(try Data(contentsOf: store.file) == damaged)
+        }
+        try FileManager.default.removeItem(at: store.file)
+        let missing = try SettingsImport<OtherPreferences>(from: url, store: store)
+        try await missing.restore(settings: false, pronunciations: true, editor: editor) { _ in Issue.record("Cross-app settings") }
+        #expect(try store.load().dictionary.entries == entries)
     }
 
     @Test func rejectsInvalidBackupsWithoutTouchingStore() throws {

@@ -18,7 +18,7 @@ public protocol BackupPreferences: Codable, Sendable {
 }
 
 enum SettingsBackupError: LocalizedError {
-    case invalidFile, unsupportedVersion, invalidSettings, editing, protectedFile, busy
+    case invalidFile, unsupportedVersion, invalidSettings, editing, protectedFile, busy, unreadableDictionary
 
     var errorDescription: String? {
         switch self {
@@ -27,6 +27,7 @@ enum SettingsBackupError: LocalizedError {
         case .invalidSettings: "The backup contains unsupported settings. Check the voice, speed and other preferences."
         case .editing: "Save your pronunciation edits or reload the dictionary before continuing."
         case .protectedFile: "Choose a location outside the shared pronunciation folder."
+        case .unreadableDictionary: "The saved pronunciation dictionary could not be read. It must be readable before replacing shared pronunciations."
         case .busy: "Wait for processing, model setup or maintenance to finish before importing."
         }
     }
@@ -115,18 +116,23 @@ struct SettingsBackup<Preferences: BackupPreferences>: Codable, Sendable {
 struct SettingsImport<Preferences: BackupPreferences>: Identifiable, Sendable {
     let id = UUID()
     let backup: SettingsBackup<Preferences>
-    let previous: PronunciationSnapshot
+    let previous: PronunciationSnapshot?
 
     init(from url: URL, store: PronunciationStore) throws {
         backup = try SettingsBackup.read(from: url)
-        previous = try store.load()
+        // A missing file loads as an empty snapshot with a nil revision.
+        // A failed read must never authorize a replacement, even if the file disappears.
+        previous = try? store.load()
+        if previous == nil && backup.preferences == nil { throw SettingsBackupError.unreadableDictionary }
     }
 
     @MainActor
     func restore(settings: Bool, pronunciations: Bool, editor: PronunciationEditor,
                  apply: (Preferences) -> Void) async throws {
         // Complete the fallible, revision-checked write before changing app defaults.
+        guard !editor.dirty, !editor.saving else { throw SettingsBackupError.editing }
         if pronunciations {
+            guard let previous else { throw SettingsBackupError.unreadableDictionary }
             try await editor.replace(with: backup.pronunciations, expectedRevision: previous.revision)
         }
         if settings, let preferences = backup.preferences { apply(preferences) }

@@ -894,7 +894,9 @@ final class AppModel {
                 if deliveryServerChecked { await autoAdmitNewEntries() }
                 if !launchResumeDone {
                     launchResumeDone = true
-                    await resumeInterruptedForAutomation()
+                    await resumeInterruptedForAutomation { [coordinator] item, root in
+                        try await coordinator.resumeInterrupted(item, stateRoot: root)
+                    }
                 } else { maybeAutoProcess() }
             }
             catch {
@@ -1120,20 +1122,33 @@ final class AppModel {
     }
     /// Launch resume: items left .running by a previous Quit are legitimate unfinished work —
     /// re-ready them once, then let automation drain. Failed items stay manual-Retry.
-    private func resumeInterruptedForAutomation() async {
-        guard autoProcessEnabled else { return }
+    func resumeInterruptedForAutomation(_ resume: (SpeechQueueItem, URL) async throws -> SpeechQueueItem?) async {
         let root = storageOverride?.stateRoot ?? AppStorage.managedLibrary
-        for index in queueItems.indices where queueItems[index].state == .running && !stopping {
-            if let item = try? await coordinator.retryQueued(queueItems[index].id, stateRoot: root) {
-                queueItems[index] = item
-            }
+        let token = progressID
+        func eligible() -> Bool {
+            !Task.isCancelled && autoProcessEnabled && !stopping && !autoHalted && !running
+                && !libraryMaintenanceBusy && !libraryReviewRequired && progressID == token
+                && (storageOverride?.stateRoot ?? AppStorage.managedLibrary) == root
         }
-        maybeAutoProcess()
+        let interrupted = queueItems.filter { $0.state == .running }
+        for expected in interrupted {
+            guard eligible() else { return }
+            guard queueItems.contains(expected) else { continue }
+            let updated = try? await resume(expected, root)
+            guard eligible() else { return }
+            guard let updated, let index = queueItems.firstIndex(of: expected) else {
+                refreshLibrary(allowDelivery: false)
+                continue
+            }
+            queueItems[index] = updated
+        }
+        if eligible() { maybeAutoProcess() }
     }
     private func startEnqueueIfNeeded() {
         guard enqueueTask == nil, !admissionQueue.isEmpty else { return }
         let fetch = enqueueFetchOverride
         enqueueTask = Task {
+            let duplicateIndex = ReadingListDuplicateIndex()
             defer {
                 for pending in admissionQueue {
                     if pendingTokens[pending.entry.id] == pending.token {
@@ -1165,7 +1180,7 @@ final class AppModel {
                         generateSummaries: !preview && storageOverride == nil && backendOverride == nil, shouldCommit: { [self] in
                             await MainActor.run { !self.stopping && self.pendingTokens[entry.id] == next.token }
                         }, admissionControl: next.control, hostAdmission: speechWorkCoordinator?.hostAdmission, cpuExecutor: cpuWork,
-                        reprocess: next.reprocess, automatic: next.automatic)
+                        reprocess: next.reprocess, automatic: next.automatic, duplicateIndex: duplicateIndex)
                     admissionQueue.removeAll { $0.token == next.token }
                     if pendingTokens[entry.id] == next.token {
                         pendingAdds[entry.id] = nil; pendingTokens[entry.id] = nil; pendingControls[entry.id] = nil

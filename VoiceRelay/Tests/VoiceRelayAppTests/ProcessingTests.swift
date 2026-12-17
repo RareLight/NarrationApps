@@ -4123,3 +4123,23 @@ private final class PublishingPreflightGate: @unchecked Sendable {
     await drainMainTurn()
     #expect(log.entries.suffix(2) == ["key:articles", "activate"])
 }
+
+@Test @MainActor func launchRecoveryReconcilesByIdentityAfterSuspension() async throws {
+    let (root, storage) = try isolatedStorage()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = AppModel(storage: storage, backend: { _ in SyntheticProvider() })
+    model.autoProcessEnabled = true
+    let interrupted = SpeechQueueItem(id: UUID().uuidString, title: "Interrupted", state: .running, attempts: 1)
+    let other = SpeechQueueItem(id: UUID().uuidString, title: "Other", state: .failed)
+    model.queueItems = [interrupted, other]
+    await model.resumeInterruptedForAutomation { item, _ in
+        await Task.yield()
+        model.queueItems = [other, interrupted]
+        var result = item
+        result.state = .queued
+        model.autoProcessEnabled = false
+        return result
+    }
+    #expect(model.queueItems == [other, interrupted])
+    await model.shutdown()
+}

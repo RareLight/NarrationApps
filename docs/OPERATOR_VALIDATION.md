@@ -116,6 +116,9 @@ separate from automated fixture tests.
 - [ ] **L05 — Import and queue.** Use Open and Finder drag/drop for text, Markdown,
   RTF, PDFs and DRM-free EPUBs, including folders. Check duplicate imports, long names, editable
   output names, selection/removal and keyboard shortcuts without disrupting typing.
+  In an isolated queue with 1,001 eligible inputs, verify Start explains the
+  1,000-document limit and keeps the queue editable. Skip existing outputs to
+  get below the limit and check that the eligible count changes accordingly.
   Re-drop a saved document: its row must become queued again. Adding a different
   source must leave old finished rows finished and active jobs unchanged.
   Cancel or Clear Queue while a drop is still locating files: late provider replies
@@ -353,6 +356,8 @@ separate from automated fixture tests.
   narration at the captured voice/speed; no artificial leveling or missing endings.
   Progress distinguishes preparation, speech, finalization and publishing; future
   unknown queue totals must not masquerade as a measured overall percentage.
+  Correct the title of a waiting article while another is generating. Confirm
+  it keeps its place, uses the revised title and appears only once.
 - [ ] **V10 — Manual Sync and interruption.** Sync Now processes eligible work
   even with automation off, without changing preferences. Repeated clicks coalesce.
   Test Stop and Quit during speech/finalization, then relaunch/resume/retry: no
@@ -483,6 +488,8 @@ separate from automated fixture tests.
   another folder. Change settings and rules, cancel an import, then restore each
   part separately and together. Verify persistence after relaunch, dictionary-only
   import from the other app, conflict handling and unchanged server and folder choices.
+  With an isolated disposable unreadable dictionary, verify that only same-app
+  settings can be imported and the unreadable file stays unchanged.
 - [ ] **B02 — Libro priority.** Start a long VoiceRelay job, then generate in
   Libro. VoiceRelay finishes its current GPU operation, waits, and resumes in order
   after Libro finishes. Opening an idle Libro window must not block VoiceRelay.

@@ -3328,3 +3328,126 @@ private struct PronunciationFixtureBackend: TTSBackend {
     #expect(published.episode.guid == next.episode.guid)
     #expect(try Data(contentsOf: published.audioURL) == audio)
 }
+
+private actor PlanningCalls: NarrationCPUExecutor {
+    private(set) var count = 0
+    func perform<Value: Sendable>(_ operation: @escaping @Sendable () throws -> Value) async throws -> Value {
+        count += 1
+        return try operation()
+    }
+}
+
+@Test func queueDrainPlansStableRowsOnce() async throws {
+    let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
+    let audio = root.appendingPathComponent("audio"); try Files.directory(audio)
+    let storage = ManagedSpeechStorage(audioDirectory: audio, stateRoot: root.appendingPathComponent("state"), temporaryRoot: root.appendingPathComponent("scratch"))
+    let coordinator = FixtureCoordinator()
+    for index in 0..<5 {
+        _ = try await coordinator.enqueue(reviewedArticle("stable-\(index)"), storage: storage, preferences: SpeechPreferences())
+    }
+    let calls = PlanningCalls()
+    let result = try await coordinator.drainQueue(storage: storage, backend: { _ in SyntheticSpeechContractBackend("drain") }, cpuExecutor: calls)
+    #expect(result.progress.completedArticles == 5)
+    #expect(await calls.count == 5)
+}
+
+@Test func recoveryDoesNotRetryChangedAttemptsOrFailures() async throws {
+    let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
+    let audio = root.appendingPathComponent("audio"); try Files.directory(audio)
+    let storage = ManagedSpeechStorage(audioDirectory: audio, stateRoot: root.appendingPathComponent("state"), temporaryRoot: root.appendingPathComponent("scratch"))
+    let coordinator = FixtureCoordinator()
+    var interrupted = try await coordinator.enqueue(reviewedArticle(), storage: storage, preferences: SpeechPreferences())
+    interrupted.state = .running
+    interrupted.attempts = 1
+    for state: SpeechQueueState in [.failed, .paused, .running] {
+        var newer = interrupted
+        newer.attempts += 1
+        newer.state = state
+        try NativeStore(url: storage.profile.database).saveQueueItem(newer)
+        let response = try await coordinator.resumeInterrupted(interrupted, stateRoot: storage.stateRoot)
+        #expect(response == nil)
+        #expect(try await coordinator.queue(stateRoot: storage.stateRoot) == [newer])
+    }
+}
+
+@Test(arguments: [50, 100, 200])
+func queueFirstDispatchValidatesEachSnapshotOnce(size: Int) async throws {
+    let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
+    let audio = root.appendingPathComponent("audio"); try Files.directory(audio)
+    let storage = ManagedSpeechStorage(audioDirectory: audio, stateRoot: root.appendingPathComponent("state"), temporaryRoot: root.appendingPathComponent("scratch"))
+    let coordinator = FixtureCoordinator()
+    let first = try await coordinator.enqueue(reviewedArticle(), storage: storage, preferences: SpeechPreferences())
+    do {
+        let store = try NativeStore(url: storage.profile.database)
+        let snapshot = try #require(try store.snapshot(articleID: first.id))
+        for offset in 1..<size {
+            let episode = try store.episode(sourceKey: "dispatch-\(offset)", settings: storage.profile)
+            try store.saveSnapshot(articleID: episode.id, data: snapshot)
+            try store.saveQueueItem(.init(id: episode.id, title: "Queue fixture \(offset)"))
+        }
+    }
+    let calls = PlanningCalls()
+    let drain = Task {
+        try await coordinator.drainQueue(storage: storage, backend: { _ in
+            Issue.record("Cancelled before dispatch"); throw CancellationError()
+        }, cpuExecutor: calls, pendingPreparationCount: {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return 0
+        })
+    }
+    do { _ = try await drain.value; Issue.record("Expected cancellation") }
+    catch is CancellationError {}
+    #expect(await calls.count == size)
+    let remaining = try await coordinator.queue(stateRoot: storage.stateRoot)
+    #expect(remaining.count == size && remaining.allSatisfy { $0.state == .queued })
+}
+
+private actor RenameOnce: NarrationCPUExecutor {
+    private var change: (@Sendable () async throws -> Void)?
+    init(_ change: @escaping @Sendable () async throws -> Void) { self.change = change }
+    func rename() async throws {
+        let action = change
+        change = nil
+        try await action?()
+    }
+    func perform<Value: Sendable>(_ operation: @escaping @Sendable () throws -> Value) async throws -> Value {
+        try await rename()
+        return try operation()
+    }
+}
+
+@Test(arguments: ["planning", "claim", "fixed"])
+func queueRenamesKeepOriginalTurn(_ phase: String) async throws {
+    let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
+    let audio = root.appendingPathComponent("audio"); try Files.directory(audio)
+    let storage = ManagedSpeechStorage(audioDirectory: audio, stateRoot: root.appendingPathComponent("state"), temporaryRoot: root.appendingPathComponent("scratch"))
+    let coordinator = FixtureCoordinator()
+    let first = try await coordinator.enqueue(reviewedArticle(), storage: storage, preferences: .init())
+    let rename = RenameOnce {
+        _ = try await coordinator.renameQueuedArticle(first.id, title: "Corrected headline", stateRoot: storage.stateRoot)
+    }
+    var expected = [first.id]
+    if phase != "planning" {
+        let next = try await coordinator.enqueue(reviewedArticle("second"), storage: storage, preferences: .init())
+        expected.append(next.id)
+    }
+    let starts = BatchProgressRecorder()
+    let backend: @Sendable (Episode) -> any TTSBackend = { episode in
+        starts.complete(episode.id)
+        if episode.id == first.id { #expect(episode.title == "Corrected headline") }
+        return SyntheticSpeechContractBackend("ordered")
+    }
+    let result: QueueBatchResult
+    if phase == "fixed" {
+        result = try await coordinator.runQueuedBatch(storage: storage, backend: backend, cpuExecutor: rename)
+    } else {
+        result = try await coordinator.drainQueue(storage: storage, backend: backend, cpuExecutor: phase == "planning" ? rename : nil,
+            pendingPreparationCount: {
+                do { try await rename.rename() } catch { Issue.record("Rename failed: \(error)") }
+                return 0
+            })
+    }
+    #expect(starts.completedIDs == expected)
+    #expect(result.progress.completedArticles == expected.count)
+    #expect(try await coordinator.queue(stateRoot: storage.stateRoot).isEmpty)
+}

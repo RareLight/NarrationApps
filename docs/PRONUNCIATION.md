@@ -40,6 +40,11 @@ state and do not read the user's dictionary.
    list clears the dictionary. If the shared dictionary changes during review,
    open the file again and review the updated counts.
 
+If the saved dictionary cannot be read, a backup from the same app can still
+restore settings. The pronunciation option stays disabled and the file on
+disk stays untouched. A backup from the other app requires a readable
+dictionary or a Mac where no dictionary has been saved yet.
+
 The JSON is unencrypted. Keep it private because rules can contain names and
 document titles, and voice settings can contain custom instructions. Only
 import trusted files. The backup includes advanced pronunciation rules and
