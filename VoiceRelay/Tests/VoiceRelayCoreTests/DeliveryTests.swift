@@ -1696,6 +1696,22 @@ func temporaryAudioRecoveryIsolatesUnavailableText(reason: String) async throws 
     let item = UploadItem(episode: retained, publication: .notUploaded, recoveryUnavailable: unavailable.contains(retained.id))
     #expect(item.phase == .localConflict && item.detail?.contains("library backup") == true && item.isInOutbox)
     #expect(UploadItem(episode: retained, publication: .published, recoveryUnavailable: true).phase == .published)
+    if reason == "corrupt" {
+        await #expect(throws: RelayError.self) {
+            _ = try await coordinator.enqueueReadingList(entry.id, storage: storage, preferences: .init(),
+                fetch: { _ in Issue.record("Automatic admission must not refetch corrupt text"); throw CancellationError() },
+                describeImages: false, automatic: true)
+        }
+    }
+    let replacement = try await coordinator.enqueueReadingList(reason == "removed" ? "returned" : entry.id,
+        storage: storage, preferences: .init(), fetch: { _ in try deliveryReview().page },
+        describeImages: false, reprocess: true)
+    #expect(replacement.id != first.episode.id)
+    #expect(try await coordinator.recoverTemporaryAudio(storage: storage, settings: settings).isEmpty)
+    let store = try NativeStore(url: storage.profile.database)
+    #expect(try store.snapshot(articleID: replacement.id) != nil)
+    let original = try #require(try store.episodes().first { $0.id == first.episode.id })
+    #expect(original.audioHash == first.episode.audioHash && original.delivery == retained.delivery)
     #expect(!remote.methods.contains("DELETE"))
 }
 

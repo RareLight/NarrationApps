@@ -326,16 +326,24 @@ extension FixtureCoordinator {
         while let candidate = group.first(where: { !evaluated.contains($0.id) }) {
             try Task.checkCancellation()
             let key = "reviewed-url-v1-" + Files.hash(Data(candidate.url.absoluteString.utf8))
-            let review: ReviewedSource?
+            var review: ReviewedSource?
             if let store = try metadataReader(storage.stateRoot), let episode = try store.recordedEpisode(sourceKey: key),
                ((episode.readingListEntryID == candidate.id && episode.readingListSavedAt == candidate.addedAt) || (episode.readingListEntryID == nil
-                    && (candidate.addedAt == nil || candidate.addedAt! <= (episode.readingListSavedAt ?? episode.publicationDate ?? .distantFuture)))),
-               let bytes = try store.snapshot(articleID: episode.id) {
-                // The same admitted source stays resumable offline. A new save is fetched anew.
-                review = try await NarrationPreparationWork.run {
-                    try JSONDecoder().decode(StoredExtraction.self, from: bytes).review()
-                }
-            } else {
+                    && (candidate.addedAt == nil || candidate.addedAt! <= (episode.readingListSavedAt ?? episode.publicationDate ?? .distantFuture)))) {
+                // Prefer verified offline text. Only an explicit replacement may
+                // fetch fresh text when the previous recording's snapshot is damaged.
+                let canRefetch = reprocess && !automatic && (episode.stage == .published || episode.stage == .expired)
+                do {
+                    if let bytes = try store.snapshot(articleID: episode.id) {
+                        review = try await NarrationPreparationWork.run {
+                            try JSONDecoder().decode(StoredExtraction.self, from: bytes).review()
+                        }
+                    }
+                } catch RelayError.artifact where canRefetch { review = nil }
+                catch is DecodingError where canRefetch { review = nil }
+            }
+            if review == nil {
+                try Task.checkCancellation()
                 do {
                     review = try await ArticleSourceLoader(limits: limits, useArchives: useArchives, fetch: fetch,
                         archiveFetch: archiveFetch, debugLog: debugLog, describeImages: describeImages,
@@ -368,7 +376,7 @@ extension FixtureCoordinator {
         }
         guard await shouldCommit() else { throw CancellationError() }
         try Task.checkCancellation()
-        let prepared = try await prepareAdmission(review, storage: storage)
+        let prepared = try await prepareAdmission(review, storage: storage, reprocess: reprocess)
         let current = try catalog(stateRoot: storage.stateRoot)
         guard current.entries == savedCatalog.entries, current.currentIDs == savedCatalog.currentIDs,
               current.hasSameDuplicateEvidence(as: savedCatalog) else {
@@ -401,13 +409,16 @@ extension FixtureCoordinator {
     }
     /// Prepare/hash/encode before opening a writer transaction. The final commit
     /// rechecks the exact stored bytes and captured chunk limit after actor reentry.
-    private func prepareAdmission(_ review: ReviewedSource, storage: ManagedSpeechStorage) async throws -> PreparedAdmission {
+    private func prepareAdmission(_ review: ReviewedSource, storage: ManagedSpeechStorage,
+                                  reprocess: Bool = false) async throws -> PreparedAdmission {
         try storage.validate()
         guard review.issue == nil, let plan = review.narration, !plan.chunks.isEmpty,
               review.page.bytes.count <= storage.profile.maxArticleBytes else { throw RelayError.setup("Select a readable article before adding speech.") }
         let key = "reviewed-url-v1-" + Files.hash(Data(review.page.originalURL.absoluteString.utf8))
         var reader = try metadataReader(storage.stateRoot)
-        let previous = try reader?.recordedEpisode(sourceKey: key)
+        // Reprocessing always creates a new episode after the writer checks eligibility.
+        // Only reuse needs the old snapshot and its captured chunk limit.
+        let previous = reprocess ? nil : try reader?.recordedEpisode(sourceKey: key)
         let bytes = try previous.flatMap { try reader?.snapshot(articleID: $0.id) }
         let previousID = previous?.id
         reader = nil

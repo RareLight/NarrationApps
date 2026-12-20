@@ -336,9 +336,11 @@ no audio-folder preference or scheduled retention policy.
 
 If both the local recording and usable saved text are missing, **Upload Queue**
 flags the affected episode. Recovery continues for other episodes. Saving a
-removed URL again does not restore its old text. For a removed article you can
-use **Re-process Audio** on the current save, or restore a library backup
-that contains the text. Existing server copies stay in place during recovery.
+removed URL again does not restore its old text. **Re-process Audio** on the
+current save fetches the article again if the saved text is missing or damaged.
+The new recording may reflect changes to the article. To recover the original
+text, restore a library backup that contains it. Existing server copies stay in
+place during recovery.
 
 ### Understand removal actions
 
