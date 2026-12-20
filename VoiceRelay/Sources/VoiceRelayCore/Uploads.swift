@@ -45,7 +45,7 @@ public struct UploadItem: Identifiable, Sendable {
     public let detail: String?
     public let progress: UploadProgress?
     public var id: String { episode.id }
-    public init(episode: Episode, publication: DeliveryPublicationStatus, blocked: Bool = false,
+    public init(episode: Episode, publication: DeliveryPublicationStatus, recoveryUnavailable: Bool = false, blocked: Bool = false,
                 feedError: String? = nil, progress: UploadProgress? = nil) {
         self.episode = episode; self.progress = progress
         if episode.stage == .expired || episode.manualAudioDeletionRequested == true {
@@ -65,6 +65,9 @@ public struct UploadItem: Identifiable, Sendable {
             phase = progress.phase; detail = nil
         } else if blocked || (publication != .notUploaded && episode.delivery?.verificationFailed == true) {
             phase = .verificationFailed; detail = episode.delivery?.lastError ?? "Server verification will retry; other items continue."
+        } else if recoveryUnavailable, publication != .published && publication != .uploaded {
+            phase = .localConflict
+            detail = "Local audio is missing and saved text is unavailable. Restore a library backup with the text or reprocess the original article if available."
         } else if let progress {
             phase = progress.phase; detail = nil
         } else if let error = episode.delivery?.lastError, publication != .published && publication != .notUploaded {

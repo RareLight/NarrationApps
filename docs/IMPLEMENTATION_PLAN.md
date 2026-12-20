@@ -85,6 +85,14 @@ frontend in the same helper. See the
 [architecture](ARCHITECTURE.md) and [L21](OPERATOR_VALIDATION.md#libro) for the
 operator's Xcode build and actual-book timing gate.
 
+## Complexity and reliability remediation
+
+The [remediation record](archive/COMPLEXITY_REMEDIATION.md) covers the
+December 17, 2026 review of VoiceRelay, Libro and the shared packages. It
+records the implementation of all eleven findings. The remaining hands-on
+checks are in [operator validation](OPERATOR_VALIDATION.md), particularly L05,
+L08, V06, V09–V10, B01 and CN01–CN04.
+
 ## Remaining operator acceptance
 
 October 30 long-form preparation work is detailed in the authorized

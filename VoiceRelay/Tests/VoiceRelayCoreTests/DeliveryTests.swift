@@ -1661,6 +1661,60 @@ private func temporaryDeliveryStorage(_ root: URL) -> ManagedSpeechStorage {
     #expect(try await coordinator.savedAudio(storage: storage).isEmpty)
 }
 
+@Test(arguments: ["removed", "missing", "corrupt"])
+func temporaryAudioRecoveryIsolatesUnavailableText(reason: String) async throws {
+    let root = try deliveryTemporary(); defer { try? FileManager.default.removeItem(at: root) }
+    let storage = temporaryDeliveryStorage(root), coordinator = FixtureCoordinator()
+    var settings = deliverySettings()
+    let entry = ReadingListEntry(id: "original", safariID: nil, url: URL(string: "https://articles.example/one")!,
+                                 title: "Original", addedAt: .distantPast)
+    _ = try await coordinator.reconcile(.init(entries: [entry], skippedEntries: 0), stateRoot: storage.stateRoot)
+    let first = try await publishReview(storage: storage, delivery: settings)
+    let healthy = try await publishReview("two", storage: storage, delivery: settings)
+    let remote = FakeWebDAVTransport()
+    _ = try await coordinator.deliverPending(storage: storage, settings: settings,
+                                               credential: FakeCredentials(password: "x"), transport: remote)
+    #expect(!FileManager.default.fileExists(atPath: first.audioURL.path))
+    #expect(!FileManager.default.fileExists(atPath: healthy.audioURL.path))
+    if reason == "removed" {
+        _ = try await coordinator.reconcile(.init(entries: [], skippedEntries: 0), stateRoot: storage.stateRoot)
+        try await coordinator.purgeRemovedReadingListCaches(storage: storage)
+        let returned = ReadingListEntry(id: "returned", safariID: nil, url: entry.url, title: entry.title, addedAt: .now)
+        _ = try await coordinator.reconcile(.init(entries: [returned], skippedEntries: 0), stateRoot: storage.stateRoot)
+    } else {
+        let store = try NativeStore(url: storage.profile.database)
+        try store.execute(reason == "missing" ? "DELETE FROM snapshots WHERE article_id=?" :
+            "UPDATE snapshots SET hash='invalid' WHERE article_id=?", [first.episode.id])
+    }
+    settings.feedFolderURL = URL(string: "https://new.example/new-podcast/")
+    let unavailable = try await coordinator.recoverTemporaryAudio(storage: storage, settings: settings)
+    #expect(unavailable == [first.episode.id])
+    #expect(try await coordinator.queue(stateRoot: storage.stateRoot).map(\.id) == [healthy.episode.id])
+    let retained = try #require(try await coordinator.library(storage: storage).first { $0.id == first.episode.id })
+    #expect(retained.stage == .published && retained.audioHash == first.episode.audioHash)
+    #expect(retained.delivery?.destinationURL == deliverySettings().feedFolderURL)
+    let item = UploadItem(episode: retained, publication: .notUploaded, recoveryUnavailable: unavailable.contains(retained.id))
+    #expect(item.phase == .localConflict && item.detail?.contains("library backup") == true && item.isInOutbox)
+    #expect(UploadItem(episode: retained, publication: .published, recoveryUnavailable: true).phase == .published)
+    if reason == "corrupt" {
+        await #expect(throws: RelayError.self) {
+            _ = try await coordinator.enqueueReadingList(entry.id, storage: storage, preferences: .init(),
+                fetch: { _ in Issue.record("Automatic admission must not refetch corrupt text"); throw CancellationError() },
+                describeImages: false, automatic: true)
+        }
+    }
+    let replacement = try await coordinator.enqueueReadingList(reason == "removed" ? "returned" : entry.id,
+        storage: storage, preferences: .init(), fetch: { _ in try deliveryReview().page },
+        describeImages: false, reprocess: true)
+    #expect(replacement.id != first.episode.id)
+    #expect(try await coordinator.recoverTemporaryAudio(storage: storage, settings: settings).isEmpty)
+    let store = try NativeStore(url: storage.profile.database)
+    #expect(try store.snapshot(articleID: replacement.id) != nil)
+    let original = try #require(try store.episodes().first { $0.id == first.episode.id })
+    #expect(original.audioHash == first.episode.audioHash && original.delivery == retained.delivery)
+    #expect(!remote.methods.contains("DELETE"))
+}
+
 @Test func temporaryAudioRecoveryPreservesManualRetryForFailedRows() async throws {
     let root = try deliveryTemporary(); defer { try? FileManager.default.removeItem(at: root) }
     let storage = temporaryDeliveryStorage(root), settings = deliverySettings(), coordinator = FixtureCoordinator()
@@ -2543,4 +2597,38 @@ func duplicateReplacementKeepsOldServerAudioUntilNewFeedIsConfirmed(failure: Str
         #expect(try await FixtureCoordinator().hasRecordedArticle(entry: entry, stateRoot: storage.stateRoot))
     }
     #expect(try await coordinator.catalog(stateRoot: storage.stateRoot).inactiveDuplicateIDs == [oldEntry.id])
+}
+
+@Test func feedRetryHonorsUnsafeStateAndConfirmedMembership() throws {
+    var ledger = DeliveryLedger()
+    let now = Date(timeIntervalSince1970: 12345)
+    ledger.feedAttempts = 1
+    ledger.lastAttemptAt = now
+    #expect(!ledger.feedDue(hasContent: true, force: false, now: now))
+    #expect(ledger.feedDue(hasContent: true, force: false, now: now + 60))
+    ledger.serverFeedUnsafe = true
+    #expect(!ledger.feedDue(hasContent: true, force: true, now: now))
+    ledger.serverFeedUnsafe = false
+    let bytes = Data("fixture".utf8)
+    ledger.confirmPublication(bytes, published: [], settingsHash: "fixture", attemptedAt: now)
+    #expect(ledger.lastPublishedAudioHashes == [:])
+    #expect(ledger.reconciledFeed == bytes && ledger.lastUploadedFeedHash == Files.hash(bytes))
+    #expect(!ledger.feedDue(hasContent: true, force: true, now: now))
+}
+
+@Test func mixedCheckpointReusePreservesTranscriptTimeline() async throws {
+    let root = try deliveryTemporary(); defer { try? FileManager.default.removeItem(at: root) }
+    let first = try deliveryStorage(root: root.appendingPathComponent("fresh"))
+    let second = try deliveryStorage(root: root.appendingPathComponent("resumed"))
+    let fresh = try await transcriptReview("mixed", storage: first)
+    do {
+        _ = try await transcriptReview("mixed", storage: second, interruptAfter: .chunkCommitted)
+        Issue.record("Expected checkpoint interruption")
+    } catch let error as RelayError { #expect(error == .interrupted) }
+    let resumed = try await FixtureCoordinator().runReviewed(root: second.stateRoot, review: deliveryReview("mixed"),
+        backend: DeliveryTestBackend(), storage: second, delivery: deliverySettings())
+    #expect(resumed.synthesizedChunks == fresh.synthesizedChunks - 1)
+    #expect(try #require(resumed.episode.transcript).vtt == fresh.episode.transcript?.vtt)
+    #expect(resumed.episode.chapters == fresh.episode.chapters)
+    #expect(resumed.episode.info?.duration == fresh.episode.info?.duration)
 }

@@ -287,7 +287,8 @@ extension FixtureCoordinator {
                                    shouldCommit: @escaping @Sendable () async -> Bool = { true },
                                    admissionControl: QueueAdmissionControl? = nil,
                                    hostAdmission: SpeechHostAdmission? = nil, cpuExecutor: (any NarrationCPUExecutor)? = nil,
-                                   reprocess: Bool = false, automatic: Bool = false) async throws -> SpeechQueueItem {
+                                   reprocess: Bool = false, automatic: Bool = false,
+                                   duplicateIndex: ReadingListDuplicateIndex = .init()) async throws -> SpeechQueueItem {
         let executor = cpuExecutor ?? NarrationPreparationWork.executor
         let operation: @Sendable () async throws -> SpeechQueueItem = {
             try await NarrationPreparationWork.$executor.withValue(executor) {
@@ -296,7 +297,7 @@ extension FixtureCoordinator {
                     generateMissingTitles: generateMissingTitles, titleGenerator: titleGenerator,
                     generateSummaries: generateSummaries, summaryGenerator: summaryGenerator,
                     shouldCommit: shouldCommit, admissionControl: admissionControl, hostAdmission: hostAdmission,
-                    reprocess: reprocess, automatic: automatic)
+                    reprocess: reprocess, automatic: automatic, duplicateIndex: duplicateIndex)
             }
         }
         if let admissionControl { return try await admissionControl.withWork(operation) }
@@ -308,7 +309,8 @@ extension FixtureCoordinator {
         generateMissingTitles: Bool, titleGenerator: DocumentTitles.Generate?,
         generateSummaries: Bool, summaryGenerator: DocumentSummaryGenerator.Generate?,
         shouldCommit: @Sendable () async -> Bool, admissionControl: QueueAdmissionControl?,
-        hostAdmission: SpeechHostAdmission?, reprocess: Bool, automatic: Bool) async throws -> SpeechQueueItem {
+        hostAdmission: SpeechHostAdmission?, reprocess: Bool, automatic: Bool,
+        duplicateIndex: ReadingListDuplicateIndex) async throws -> SpeechQueueItem {
         try Task.checkCancellation(); try preferences.validate(); try storage.validate()
         let savedCatalog = try catalog(stateRoot: storage.stateRoot)
         guard let entry = savedCatalog.entries.first(where: { $0.id == entryID }) else {
@@ -318,22 +320,30 @@ extension FixtureCoordinator {
         var evidence = savedCatalog.duplicateEvidence ?? [:]
         var reviews: [String: ReviewedSource] = [:]
         var evaluated = Set<String>()
-        var group = reprocess ? [entry] : ArticleDuplicates.groups(savedCatalog.entries, evidence: evidence).first { $0.contains(entry) } ?? [entry]
+        var group = reprocess ? [entry] : duplicateIndex.group(for: entry, entries: savedCatalog.entries, evidence: evidence)
         let limits = try FetchLimits(maximumBytes: storage.profile.maxArticleBytes,
                                      timeout: Double(storage.profile.httpTimeoutSeconds))
         while let candidate = group.first(where: { !evaluated.contains($0.id) }) {
             try Task.checkCancellation()
             let key = "reviewed-url-v1-" + Files.hash(Data(candidate.url.absoluteString.utf8))
-            let review: ReviewedSource?
+            var review: ReviewedSource?
             if let store = try metadataReader(storage.stateRoot), let episode = try store.recordedEpisode(sourceKey: key),
                ((episode.readingListEntryID == candidate.id && episode.readingListSavedAt == candidate.addedAt) || (episode.readingListEntryID == nil
-                    && (candidate.addedAt == nil || candidate.addedAt! <= (episode.readingListSavedAt ?? episode.publicationDate ?? .distantFuture)))),
-               let bytes = try store.snapshot(articleID: episode.id) {
-                // The same admitted source stays resumable offline. A new save is fetched anew.
-                review = try await NarrationPreparationWork.run {
-                    try JSONDecoder().decode(StoredExtraction.self, from: bytes).review()
-                }
-            } else {
+                    && (candidate.addedAt == nil || candidate.addedAt! <= (episode.readingListSavedAt ?? episode.publicationDate ?? .distantFuture)))) {
+                // Prefer verified offline text. Only an explicit replacement may
+                // fetch fresh text when the previous recording's snapshot is damaged.
+                let canRefetch = reprocess && !automatic && (episode.stage == .published || episode.stage == .expired)
+                do {
+                    if let bytes = try store.snapshot(articleID: episode.id) {
+                        review = try await NarrationPreparationWork.run {
+                            try JSONDecoder().decode(StoredExtraction.self, from: bytes).review()
+                        }
+                    }
+                } catch RelayError.artifact where canRefetch { review = nil }
+                catch is DecodingError where canRefetch { review = nil }
+            }
+            if review == nil {
+                try Task.checkCancellation()
                 do {
                     review = try await ArticleSourceLoader(limits: limits, useArchives: useArchives, fetch: fetch,
                         archiveFetch: archiveFetch, debugLog: debugLog, describeImages: describeImages,
@@ -358,7 +368,7 @@ extension FixtureCoordinator {
             }
             evidence[candidate.id] = ArticleDuplicateEvidence(entry: candidate, review: review)
             evaluated.insert(candidate.id)
-            if !reprocess { group = ArticleDuplicates.groups(savedCatalog.entries, evidence: evidence).first { $0.contains(entry) } ?? [entry] }
+            if !reprocess { group = duplicateIndex.group(for: entry, entries: savedCatalog.entries, evidence: evidence) }
         }
         guard let winner = ArticleDuplicates.winner(group, evidence: evidence), let review = reviews[winner.id] else {
             throw RelayError.setup((reviews[entry.id]?.issueMessage ?? "No readable duplicate was found.")
@@ -366,14 +376,15 @@ extension FixtureCoordinator {
         }
         guard await shouldCommit() else { throw CancellationError() }
         try Task.checkCancellation()
-        let prepared = try await prepareAdmission(review, storage: storage)
+        let prepared = try await prepareAdmission(review, storage: storage, reprocess: reprocess)
         let current = try catalog(stateRoot: storage.stateRoot)
-        guard current.entries == savedCatalog.entries, current.currentIDs == savedCatalog.currentIDs else {
+        guard current.entries == savedCatalog.entries, current.currentIDs == savedCatalog.currentIDs,
+              current.hasSameDuplicateEvidence(as: savedCatalog) else {
             throw CancellationError() // Never bind a comparison to a changed Reading List.
         }
         return try enqueueResolved(review, prepared: prepared, storage: storage, preferences: preferences, sourceEntryID: winner.id,
             admissionControl: admissionControl, duplicateEvidence: evidence.filter { evaluated.contains($0.key) },
-            handledIDs: Set(group.map(\.id)), replacePublished: true, reprocess: reprocess, automatic: automatic)
+            handledIDs: Set(group.map(\.id)), replacePublished: true, reprocess: reprocess, automatic: automatic, duplicateIndex: duplicateIndex)
     }
     /// Enqueue commits approved text, captured settings and episode identity together, without TTS or scratch files.
     public func enqueue(_ review: ReviewedSource, storage: ManagedSpeechStorage, preferences: SpeechPreferences,
@@ -398,13 +409,16 @@ extension FixtureCoordinator {
     }
     /// Prepare/hash/encode before opening a writer transaction. The final commit
     /// rechecks the exact stored bytes and captured chunk limit after actor reentry.
-    private func prepareAdmission(_ review: ReviewedSource, storage: ManagedSpeechStorage) async throws -> PreparedAdmission {
+    private func prepareAdmission(_ review: ReviewedSource, storage: ManagedSpeechStorage,
+                                  reprocess: Bool = false) async throws -> PreparedAdmission {
         try storage.validate()
         guard review.issue == nil, let plan = review.narration, !plan.chunks.isEmpty,
               review.page.bytes.count <= storage.profile.maxArticleBytes else { throw RelayError.setup("Select a readable article before adding speech.") }
         let key = "reviewed-url-v1-" + Files.hash(Data(review.page.originalURL.absoluteString.utf8))
         var reader = try metadataReader(storage.stateRoot)
-        let previous = try reader?.recordedEpisode(sourceKey: key)
+        // Reprocessing always creates a new episode after the writer checks eligibility.
+        // Only reuse needs the old snapshot and its captured chunk limit.
+        let previous = reprocess ? nil : try reader?.recordedEpisode(sourceKey: key)
         let bytes = try previous.flatMap { try reader?.snapshot(articleID: $0.id) }
         let previousID = previous?.id
         reader = nil
@@ -429,7 +443,8 @@ extension FixtureCoordinator {
     private func enqueueResolved(_ review: ReviewedSource, prepared: PreparedAdmission, storage: ManagedSpeechStorage, preferences: SpeechPreferences,
         sourceEntryID: String?, admissionControl: QueueAdmissionControl?,
         duplicateEvidence: [String: ArticleDuplicateEvidence] = [:], handledIDs: Set<String> = [],
-        replacePublished: Bool = false, reprocess: Bool = false, automatic: Bool = false) throws -> SpeechQueueItem {
+        replacePublished: Bool = false, reprocess: Bool = false, automatic: Bool = false,
+        duplicateIndex: ReadingListDuplicateIndex = .init()) throws -> SpeechQueueItem {
         try Task.checkCancellation(); try preferences.validate(); try storage.validate()
         guard review.issue == nil, let document = review.document, let plan = review.narration, !plan.chunks.isEmpty,
               document.article.originalURL == review.page.originalURL, document.article.finalURL == review.page.finalURL,
@@ -460,7 +475,15 @@ extension FixtureCoordinator {
         if admissionControl?.isCancelled == true { throw CancellationError() }
         try store.execute("BEGIN IMMEDIATE")
         do {
-            let key = "reviewed-url-v1-" + Files.hash(Data(review.page.originalURL.absoluteString.utf8))
+            let key = Self.articleSourceKey(review.page.originalURL)
+            // A recovered headline can connect a new URL to a completed copy
+            // after discovery. Recheck the final group before mutating any row.
+            if automatic, handledIDs.count > 1 {
+                let completed = try Self.admissionHistory(store).completed
+                if catalog.entries.contains(where: { handledIDs.contains($0.id) && completed.contains(Self.articleSourceKey($0.url)) }) {
+                    throw CancellationError()
+                }
+            }
             if let previous = try store.existingEpisode(sourceKey: key, resolveSnapshots: false) {
                 if automatic && Self.hasFinishedArticleAudio(previous) { throw CancellationError() }
                 if reprocess {
@@ -525,7 +548,7 @@ extension FixtureCoordinator {
                 catalog.handledEntryIDs = (catalog.handledEntryIDs ?? []).union(handledIDs)
                 // Pending losers never reach speech. Running work retains its owned
                 // lifetime and the replacement safely supersedes its eventual output.
-                let inactive = catalog.inactiveDuplicateIDs
+                let inactive = duplicateIndex.statuses(for: catalog).inactive
                 for queued in try store.queue(resolveSnapshots: false) where queued.state != .running
                     && queued.sourceEntryID.map(inactive.contains) == true {
                     try store.execute("DELETE FROM speech_queue WHERE article_id=?", [queued.id])
@@ -594,11 +617,14 @@ extension FixtureCoordinator {
     /// Temporary files can be evicted by macOS. Recover unconfirmed output from retained
     /// text, or recreate a released copy when the user changes the upload destination.
     /// Failed queue rows remain manual Retry; confirmed remote-only history stays intact.
-    public func recoverTemporaryAudio(storage: ManagedSpeechStorage, settings: DeliverySettings?) throws {
+    /// Returns episode IDs whose text is unavailable for this destination.
+    @discardableResult
+    public func recoverTemporaryAudio(storage: ManagedSpeechStorage, settings: DeliverySettings?) throws -> Set<String> {
         let database = storage.profile.database
-        guard FileManager.default.fileExists(atPath: database.path) else { return }
+        guard FileManager.default.fileExists(atPath: database.path) else { return [] }
         let store = try metadataWriter(storage.stateRoot)
         let settings = try settings?.normalized()
+        var unavailable = Set<String>()
         try store.execute("BEGIN IMMEDIATE")
         do {
             let existing = Set(try store.queue(resolveSnapshots: false).map(\.id))
@@ -611,19 +637,41 @@ extension FixtureCoordinator {
                 if let settings, DeliveryPublicationStatus.unconfirmed(episode, settings: settings) == .uploaded { continue }
                 // Disabled delivery retains confirmed history, without repeatedly regenerating it.
                 if settings == nil, episode.delivery?.status == .uploaded { continue }
-                guard try store.snapshot(articleID: episode.id) != nil else {
-                    throw RelayError.storage("Temporary audio is missing and its saved article text is unavailable.")
+                // A returning URL can make an old episode visible again without
+                // restoring purged text. Only snapshot failures are local to a row.
+                do {
+                    guard episode.articleCachePurged != true, try store.snapshot(articleID: episode.id) != nil else {
+                        unavailable.insert(episode.id)
+                        continue
+                    }
+                } catch RelayError.artifact {
+                    unavailable.insert(episode.id)
+                    continue
                 }
                 try store.saveQueueItem(SpeechQueueItem(id: episode.id, title: episode.title,
                     sourceEntryID: nil, state: .queued, sourceHost: episode.originalSourceHost ?? episode.sourceHost))
             }
             try store.execute("COMMIT")
+            return unavailable
         } catch { try? store.execute("ROLLBACK"); throw error }
+    }
+    public func resumeInterrupted(_ expected: SpeechQueueItem, stateRoot: URL) throws -> SpeechQueueItem? {
+        try Task.checkCancellation()
+        guard expected.state == .running, !activeDrainRoots.contains(stateRoot.resolvingSymlinksInPath().standardizedFileURL.path) else { return nil }
+        let store = try metadataWriter(stateRoot)
+        guard var item = try store.queueItem(expected.id), item.state == .running,
+              item.attempts == expected.attempts, item.admissionID == expected.admissionID,
+              item.sourceEntryID == expected.sourceEntryID,
+              let episode = try store.queuedEpisode(expected.id), episode.readingListRemoved != true else { return nil }
+        item.state = .queued
+        item.lastError = nil
+        try store.saveQueueItem(item)
+        return item
     }
     public func retryQueued(_ id: String, stateRoot: URL = AppStorage.managedLibrary) throws -> SpeechQueueItem {
         try Task.checkCancellation()
         let store = try metadataWriter(stateRoot)
-        guard var item = try store.queue(resolveSnapshots: false).first(where: { $0.id == id }) else { throw RelayError.setup("The queued article is unavailable.") }
+        guard var item = try store.queueItem(id) else { throw RelayError.setup("The queued article is unavailable.") }
         if item.state != .completed { item.state = .queued; item.lastError = nil; try store.saveQueueItem(item) }
         return item
     }
@@ -670,20 +718,38 @@ extension FixtureCoordinator {
         try Task.checkCancellation()
         try store.execute("DELETE FROM speech_queue")
     }
-    private func claimQueued(_ id: String, stateRoot: URL, allowingRunning: Bool = false) throws -> Episode {
+    private struct QueuePlan: Sendable {
+        let item: SpeechQueueItem
+        let chunks: Int
+        let episodeHash: String
+        let snapshotHash: String
+        var id: String { item.id }
+    }
+
+    private func claimQueued(_ id: String, stateRoot: URL, plan: QueuePlan? = nil,
+                             allowingRunning: Bool = false) throws -> Episode? {
         let store = try metadataWriter(stateRoot)
-        let items = try store.queue(resolveSnapshots: false)
-        guard allowingRunning || !items.contains(where: { $0.state == .running }) else {
+        if !allowingRunning, try store.queue(resolveSnapshots: false).contains(where: { $0.state == .running }) {
             throw RelayError.setup("A queue item was interrupted. Retry it explicitly before continuing.")
         }
-        guard var item = items.first(where: { $0.id == id }), item.state.isReady, item.attempts < Int.max else { throw RelayError.setup("Retry this queue item before running it.") }
-        guard let episode = try store.episodes(resolveSnapshots: false).first(where: { $0.id == id }) else { throw RelayError.setup("The queued episode is unavailable.") }
+        let current = try store.queueItem(id)
+        if let plan {
+            // The plan only predicts progress. resumeWork verifies the actual bytes
+            // before using them, even when the stored hash has not changed.
+            guard current == plan.item,
+                  let record = try store.query("SELECT record FROM episodes WHERE id=?", [id]).first?.first,
+                  Files.hash(Data(record.utf8)) == plan.episodeHash,
+                  try store.query("SELECT hash FROM snapshots WHERE article_id=?", [id]).first?.first == plan.snapshotHash
+            else { return nil }
+        }
+        guard var item = current, item.state.isReady, item.attempts < Int.max else { throw RelayError.setup("Retry this queue item before running it.") }
+        guard let episode = try store.queuedEpisode(id), episode.readingListRemoved != true else { throw RelayError.setup("The queued episode is unavailable.") }
         item.state = .running; item.attempts += 1; item.lastError = nil; try store.saveQueueItem(item)
         return episode
     }
     private func finishQueued(_ id: String, state: SpeechQueueState, error: String?, stateRoot: URL) throws -> SpeechQueueItem {
         let store = try metadataWriter(stateRoot)
-        guard var item = try store.queue(resolveSnapshots: false).first(where: { $0.id == id }) else { throw RelayError.setup("The queued article is unavailable.") }
+        guard var item = try store.queueItem(id) else { throw RelayError.setup("The queued article is unavailable.") }
         item.state = state; item.lastError = error
         if state == .completed {
             // Called only after resume returns: media hash/probe/decode and local feed commit succeeded.
@@ -705,7 +771,7 @@ extension FixtureCoordinator {
         try Task.checkCancellation()
         try refuseCompetingDrain(storage.stateRoot)
         _ = try reconcileMissingAudio(storage: storage)
-        let episode = try claimQueued(id, stateRoot: storage.stateRoot)
+        guard let episode = try claimQueued(id, stateRoot: storage.stateRoot) else { throw CancellationError() }
         var provider: (any TTSBackend)?
         defer { provider?.cancel() }
         return try await runClaimed(episode, storage: storage, provider: {
@@ -719,7 +785,7 @@ extension FixtureCoordinator {
                             delivery: DeliverySettings? = nil, context: SpeechArticleContext? = nil,
                             onQueueChange: @escaping @Sendable (SpeechQueueItem) -> Void,
                             onProgress: @escaping @Sendable (PipelineProgress) -> Void) async throws -> FixtureResult {
-        if let item = try queueMetadata(stateRoot: storage.stateRoot).first(where: { $0.id == episode.id }) { onQueueChange(item) }
+        if let item = try metadataReader(storage.stateRoot)?.queueItem(episode.id) { onQueueChange(item) }
         do {
             let provider = try makeProvider()
             let result = try await resumeWork(storage: storage, articleID: episode.id, backend: provider,
@@ -762,15 +828,56 @@ extension FixtureCoordinator {
         guard let first = items.first(where: { $0.state.isReady }) else { return nil }
         return try await runQueued(first.id, storage: storage, backend: backend, onQueueChange: onQueueChange, onProgress: onProgress)
     }
-    private func waitingBatch(stateRoot: URL, allowingRunning: Bool = false,
+    /// A title edit keeps its original turn. A different admission or attempt
+    /// must be picked up by normal queue discovery, never by a stale plan.
+    private func currentTurn(_ expected: SpeechQueueItem, stateRoot: URL) throws -> SpeechQueueItem? {
+        guard let store = try metadataReader(stateRoot),
+              let row = try store.queueItem(expected.id), row.state.isReady,
+              row.attempts == expected.attempts, row.admissionID == expected.admissionID,
+              row.sourceEntryID == expected.sourceEntryID,
+              let episode = try store.queuedEpisode(row.id), episode.readingListRemoved != true else { return nil }
+        return row
+    }
+
+    private enum Claim {
+        case started(Episode, Int)
+        case failed(SpeechQueueItem)
+        case skipped
+    }
+
+    private func claimPlan(_ original: QueuePlan, stateRoot: URL, allowingRunning: Bool,
+                           cpuExecutor: (any NarrationCPUExecutor)?, onQueueChange: @Sendable (SpeechQueueItem) -> Void) async throws -> Claim {
+        var plan = original
+        while true {
+            try Task.checkCancellation()
+            if let episode = try claimQueued(plan.id, stateRoot: stateRoot, plan: plan, allowingRunning: allowingRunning) {
+                return .started(episode, plan.chunks)
+            }
+            guard let current = try currentTurn(plan.item, stateRoot: stateRoot) else { return .skipped }
+            let refreshed = try await waitingBatch(stateRoot: stateRoot, allowingRunning: true, single: current,
+                                                   cpuExecutor: cpuExecutor, onQueueChange: onQueueChange)
+            if let failure = refreshed.failed.first { return .failed(failure) }
+            guard let ready = refreshed.ready.first else { return .skipped }
+            plan = ready
+        }
+    }
+
+    private func waitingBatch(stateRoot: URL, allowingRunning: Bool = false, previous: [String: QueuePlan] = [:],
+                              single: SpeechQueueItem? = nil,
                               cpuExecutor: (any NarrationCPUExecutor)? = nil,
                               onQueueChange: @Sendable (SpeechQueueItem) -> Void = { _ in }) async throws
-        -> (ready: [(id: String, chunks: Int)], failed: [SpeechQueueItem]) {
-        let items = try queueMetadata(stateRoot: stateRoot)
+        -> (ready: [QueuePlan], failed: [SpeechQueueItem]) {
+        let items = try single.map { [$0] } ?? queueMetadata(stateRoot: stateRoot)
         guard allowingRunning || !items.contains(where: { $0.state == .running }) else { throw RelayError.setup("A queue item was interrupted. Retry it explicitly before continuing.") }
-        var ready: [(id: String, chunks: Int)] = [], failed: [SpeechQueueItem] = []
-        for item in items where item.state.isReady {
+        var ready: [QueuePlan] = [], failed: [SpeechQueueItem] = []
+        var pending = Array(items.reversed())
+        while let item = pending.popLast() {
+            guard item.state.isReady else { continue }
             try Task.checkCancellation()
+            if let cached = previous[item.id], cached.item == item {
+                ready.append(cached)
+                continue
+            }
             let captured = try { () throws -> (NativeStore.SnapshotRecord?, String?) in
                 guard let store = try metadataReader(stateRoot) else { return (nil, nil) }
                 return (try store.snapshotRecord(articleID: item.id),
@@ -801,13 +908,22 @@ extension FixtureCoordinator {
             // Neither a stale count nor a stale verification failure may change it.
             let unchanged = try { () throws -> Bool in
                 guard let store = try metadataReader(stateRoot) else { return false }
-                return try store.queue(resolveSnapshots: false).first(where: { $0.id == item.id }) == item
+                return try store.queueItem(item.id) == item
                     && store.snapshotRecord(articleID: item.id) == captured.0
                     && store.query("SELECT record FROM episodes WHERE id=?", [item.id]).first?.first == captured.1
             }()
-            guard unchanged else { continue }
+            guard unchanged else {
+                // Recheck a renamed row in the same FIFO position. Other stale
+                // results (including replaced corrupt bytes) are never applied.
+                if let current = try currentTurn(item, stateRoot: stateRoot), current.title != item.title {
+                    pending.append(current)
+                }
+                continue
+            }
             do {
-                ready.append((item.id, try outcome.get()))
+                let chunks = try outcome.get()
+                guard let record = captured.1, let snapshot = captured.0 else { continue }
+                ready.append(QueuePlan(item: item, chunks: chunks, episodeHash: Files.hash(Data(record.utf8)), snapshotHash: snapshot.hash))
             } catch is CancellationError { throw CancellationError() }
             catch {
                 if let relay = error as? RelayError {
@@ -834,7 +950,8 @@ extension FixtureCoordinator {
         let plannedTotal = batch.reduce(0) { $0 + $1.chunks }
         onProgress(QueueBatchProgress(stage: .extracted, completedChunks: 0, totalChunks: plannedTotal,
                                       completedArticles: 0, totalArticles: batch.count))
-        var completedChunks = 0
+        var completedChunks = 0, completedArticles = 0, remainingChunks = plannedTotal
+        var failures = planned.failed
         var last: FixtureResult?
         // A backend with the same identity keeps its prepared helper session across batch items,
         // avoiding a model reload between articles. The active provider is cancelled exactly once.
@@ -842,34 +959,41 @@ extension FixtureCoordinator {
         defer { active?.cancel() }
         for (index, item) in batch.enumerated() {
             try Task.checkCancellation()
-            let offset = completedChunks, remaining = batch.dropFirst(index + 1).reduce(0) { $0 + $1.chunks }
-            onProgress(QueueBatchProgress(stage: .extracted, completedChunks: offset, totalChunks: offset + item.chunks + remaining,
-                completedArticles: index, totalArticles: batch.count, currentArticleIndex: index + 1))
+            remainingChunks -= item.chunks
+            let offset = completedChunks, remaining = remainingChunks, completed = completedArticles
             _ = try reconcileMissingAudio(storage: storage)
-            let episode = try claimQueued(item.id, stateRoot: storage.stateRoot)
+            let episode: Episode, chunks: Int
+            switch try await claimPlan(item, stateRoot: storage.stateRoot, allowingRunning: false,
+                                       cpuExecutor: cpuExecutor, onQueueChange: onQueueChange) {
+            case .started(let claimed, let count): episode = claimed; chunks = count
+            case .failed(let row): failures.append(row); continue
+            case .skipped: continue
+            }
+            onProgress(QueueBatchProgress(stage: .extracted, completedChunks: offset, totalChunks: offset + chunks + remaining,
+                completedArticles: completed, totalArticles: batch.count, currentArticleIndex: index + 1))
             let result = try await runClaimed(episode, storage: storage, provider: {
                 let candidate = try backend(episode)
                 if let current = active, current.identity.id == candidate.identity.id { return current }
                 active?.cancel(); active = candidate
                 return candidate
             }, onQueueChange: onQueueChange) { update in
-                let total = update.totalChunks > 0 ? update.totalChunks : item.chunks
+                let total = update.totalChunks > 0 ? update.totalChunks : chunks
                 let done = min(total, max(0, update.completedChunks))
                 // Encoding/publication is one additional unit per article; synthesized chunks alone never finish the bar.
                 onProgress(QueueBatchProgress(stage: update.stage, completedChunks: offset + done,
-                    totalChunks: offset + total + remaining, completedArticles: index, totalArticles: batch.count,
+                    totalChunks: offset + total + remaining, completedArticles: completed, totalArticles: batch.count,
                     currentArticleIndex: index + 1))
             }
-            last = result; completedChunks += result.narration.chunks.count
+            last = result; completedChunks += result.narration.chunks.count; completedArticles += 1
             onProgress(QueueBatchProgress(stage: .published, completedChunks: completedChunks,
-                totalChunks: completedChunks + remaining, completedArticles: index + 1, totalArticles: batch.count,
+                totalChunks: completedChunks + remaining, completedArticles: completedArticles, totalArticles: batch.count,
                 currentArticleIndex: index + 1))
             onArticleComplete(result)
         }
         let final = QueueBatchProgress(stage: .published, completedChunks: completedChunks, totalChunks: completedChunks,
-                                       completedArticles: batch.count, totalArticles: batch.count)
+                                       completedArticles: completedArticles, totalArticles: completedArticles)
         onProgress(final)
-        return QueueBatchResult(lastResult: last, progress: final, failedItems: planned.failed)
+        return QueueBatchResult(lastResult: last, progress: final, failedItems: failures)
     }
     public func drainQueue(storage: ManagedSpeechStorage,
                            backend: @escaping @Sendable (Episode) throws -> any TTSBackend,
@@ -897,6 +1021,7 @@ extension FixtureCoordinator {
         }
         let progress = SpeechDrainProgress(callback: onProgress)
         var failed = initial.failed
+        var plans = initial.ready
         var last: FixtureResult?
         var inFlight = Set<String>()
         var previous: SpeechTurn?
@@ -904,51 +1029,53 @@ extension FixtureCoordinator {
         return try await withThrowingTaskGroup(of: SpeechArticleOutcome.self) { group in
             while true {
                 if Task.isCancelled || interrupted { group.cancelAll() }
-                let planning = Task.isCancelled || interrupted ? (ready: [], failed: [])
-                    : try await waitingBatch(stateRoot: storage.stateRoot, allowingRunning: true, cpuExecutor: cpuExecutor, onQueueChange: onQueueChange)
-                failed += planning.failed
-                let plans = planning.ready
+                if Task.isCancelled || interrupted { plans.removeAll() }
                 let pending = Task.isCancelled || interrupted ? 0 : await pendingPreparationCount()
-                progress.observe(plans, pending: pending)
+                progress.observe(plans.map { ($0.id, $0.chunks) }, pending: pending)
                 if !Task.isCancelled && !interrupted {
                     for item in plans where !inFlight.contains(item.id) {
                         guard inFlight.count < 2 else { break }
                         let context = SpeechArticleContext(pipeline: pipeline, previous: previous, control: control)
                         previous = context.turn; inFlight.insert(item.id)
                         group.addTask {
-                            await self.runPipelineArticle(item, storage: storage, backend: backend, context: context,
+                            await self.runPipelineArticle(item, storage: storage, backend: backend, context: context, cpuExecutor: cpuExecutor,
                                 delivery: delivery, progress: progress, onQueueChange: onQueueChange)
                         }
                     }
                 }
+                var reusable = Dictionary(uniqueKeysWithValues: plans.map { ($0.id, $0) })
                 if inFlight.isEmpty {
                     try Task.checkCancellation()
                     if interrupted { throw CancellationError() }
-                    if pending > 0 {
-                        progress.idle()
-                        try await Task.sleep(for: .milliseconds(50))
-                        continue
+                    guard pending > 0 else { break }
+                    progress.idle()
+                    try await Task.sleep(for: .milliseconds(50))
+                } else if let outcome = try await group.next() {
+                    inFlight.remove(outcome.id)
+                    reusable.removeValue(forKey: outcome.id)
+                    if let result = outcome.result {
+                        last = result
+                        progress.complete(outcome.id, chunks: result.narration.chunks.count)
+                        onArticleComplete(result)
                     }
-                    break
+                    if let failure = outcome.failure { failed.append(failure) }
+                    if outcome.interrupted { interrupted = true; group.cancelAll() }
                 }
-                guard let outcome = try await group.next() else { break }
-                inFlight.remove(outcome.id)
-                if let result = outcome.result {
-                    last = result
-                    progress.complete(outcome.id, chunks: result.narration.chunks.count)
-                    onArticleComplete(result)
+                if !Task.isCancelled && !interrupted {
+                    let next = try await waitingBatch(stateRoot: storage.stateRoot, allowingRunning: true, previous: reusable,
+                                                      cpuExecutor: cpuExecutor, onQueueChange: onQueueChange)
+                    failed += next.failed
+                    plans = next.ready
                 }
-                if let failure = outcome.failure { failed.append(failure) }
-                if outcome.interrupted { interrupted = true; group.cancelAll() }
             }
             try Task.checkCancellation()
             if interrupted { throw CancellationError() }
             return QueueBatchResult(lastResult: last, progress: progress.finish(), failedItems: failed)
         }
     }
-    private func runPipelineArticle(_ item: (id: String, chunks: Int), storage: ManagedSpeechStorage,
+    private func runPipelineArticle(_ item: QueuePlan, storage: ManagedSpeechStorage,
                                     backend: @Sendable (Episode) throws -> any TTSBackend, context: SpeechArticleContext,
-                                    delivery: DeliverySettings?, progress: SpeechDrainProgress,
+                                    cpuExecutor: (any NarrationCPUExecutor)?, delivery: DeliverySettings?, progress: SpeechDrainProgress,
                                     onQueueChange: @escaping @Sendable (SpeechQueueItem) -> Void) async -> SpeechArticleOutcome {
         defer { context.finishSpeech() }
         var claimed = false
@@ -956,12 +1083,17 @@ extension FixtureCoordinator {
             // Keep the next row removable/Ready until the current speech turn ends.
             if let previous = context.previous { try await previous.wait() }
             try Task.checkCancellation()
-            guard try queueMetadata(stateRoot: storage.stateRoot).contains(where: { $0.id == item.id && $0.state.isReady }) else {
-                return SpeechArticleOutcome(id: item.id)
-            }
             _ = try reconcileMissingAudio(storage: storage)
-            let episode = try claimQueued(item.id, stateRoot: storage.stateRoot, allowingRunning: true)
-            claimed = true; progress.start(item.id, chunks: item.chunks)
+            let episode: Episode
+            switch try await claimPlan(item, stateRoot: storage.stateRoot, allowingRunning: true,
+                                       cpuExecutor: cpuExecutor, onQueueChange: onQueueChange) {
+            case .started(let current, let chunks):
+                episode = current
+                claimed = true
+                progress.start(item.id, chunks: chunks)
+            case .failed(let row): return SpeechArticleOutcome(id: item.id, failure: row)
+            case .skipped: return SpeechArticleOutcome(id: item.id)
+            }
             let result = try await runClaimed(episode, storage: storage,
                 provider: { context.pipeline.provider(try backend(episode)) }, control: context.control,
                 delivery: delivery, context: context, onQueueChange: onQueueChange) { progress.update(item.id, $0) }

@@ -12,6 +12,20 @@ import Pronunciation
 @testable import ProcessingPipeline
 
 final class LibroBatchRecoveryTests: XCTestCase, @unchecked Sendable {
+    func testOversizeRejectedBeforeSourceProofs() throws {
+        let fixture = try Fixture.make(count: 1)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let base = fixture.request
+        // An unreadable source would produce a storage error if proofs ran first.
+        try FileManager.default.removeItem(at: base.documents[0].input.source)
+        let request = BatchRequest(documents: Array(repeating: base.documents[0], count: 1001),
+            outputDirectory: base.outputDirectory, workspace: base.workspace, settings: base.settings)
+        XCTAssertThrowsError(try LibroBatchRecovery(directory: fixture.directory, request: request)) {
+            XCTAssertTrue($0 is LibroBatchRecovery.OversizedBatch, $0.localizedDescription)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.path))
+    }
+
     func testDiscoveryDoesNotHashOutputAndDiscardPreservesOriginalFiles() throws {
         let fixture = try Fixture.make(count: 1)
         defer { try? FileManager.default.removeItem(at: fixture.root) }

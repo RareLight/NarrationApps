@@ -1,6 +1,6 @@
 # Current implementation status
 
-Current-state documentation updated December 13, 2026. Feature-specific engineering
+Current-state documentation updated December 17, 2026. Feature-specific engineering
 evidence is dated below. NarrationApps is one repository containing Libro,
 VoiceRelay, SwiftNarration, AppPresentation and the combined Xcode workspace.
 The containing commit identifies committed source. The November 10–12 entries
@@ -9,6 +9,39 @@ describe worktree changes based on `8723c9e`. See
 [remaining work](IMPLEMENTATION_PLAN.md) and [operator validation](OPERATOR_VALIDATION.md).
 Private document reviews and their input-specific results are retained locally;
 they are excluded from the publication history. Synthetic fixtures remain maintained.
+
+## Complexity and recovery — December 17, 2026
+
+The [remediation record](archive/COMPLEXITY_REMEDIATION.md) covers all eleven changes
+and isolated measurements. VoiceRelay rechecks queue identity, keeps a renamed
+article's turn and indexes duplicate candidates. Libro checks the batch limit
+after skip decisions and indexes captured jobs. Both apps reuse dictionary
+validation and allow settings-only recovery with an unreadable dictionary.
+Shared PDF processing indexes captioned pages and distinguishes optional mapping
+exhaustion from invalid ranges. No user data migration is required.
+
+The full fixture gate passed on December 17, including 410 VoiceRelay core
+tests, 220 VoiceRelay app tests and 46 LibroCore tests. Five opt-in native or
+document tests were skipped. The generated scan passed Vision OCR on both a
+focused rerun and the full gate after a transient Vision runtime failure.
+Tests for renamed queue entries now cover planning, claim and fixed batches.
+The model setup test follows the existing offline and folder recovery guidance.
+
+Both workspace configurations and all four ad hoc bundle audits passed.
+Local evidence is under `.local/validation/full-DC7E5E1F-A6B3-4F55-9E50-E52AAF2D2615/`
+and `.local/validation/release-2DA8362D-6A9C-405F-A88F-C6795F60CC4B/`.
+The installed Metal toolchain was selected explicitly for these commands.
+See the [regression corpus](REGRESSION_CORPUS.md) for test owners.
+Interactive, real-document, listening and server checks remain with the
+[operator](OPERATOR_VALIDATION.md).
+
+## Settings and pronunciation backups — December 14, 2026
+
+Both apps use the [JSON backup controls](PRONUNCIATION.md#settings-and-pronunciation-backups)
+in General. The focused shared and VoiceRelay fixtures passed for round trips,
+selective and cross-app imports, invalid files, stale revisions, drafts and
+credential exclusion. Interactive checks are part of
+[B01](OPERATOR_VALIDATION.md).
 
 ## VoiceRelay model-folder and repair troubleshooting — December 13, 2026
 

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Private extraction evidence, not an estimate of audio duration or model quality.
 public struct ArticleDuplicateEvidence: Codable, Sendable, Equatable {
@@ -35,22 +36,32 @@ enum ArticleDuplicates {
         parts?.fragment = nil
         return parts?.url?.absoluteString ?? url.absoluteString
     }
+    struct SiteTitle: Hashable {
+        let host: String
+        let title: String
+        init?(_ text: String, host: String?) {
+            guard let site = ArticleDuplicates.host(host), let headline = ArticleDuplicates.title(text) else { return nil }
+            self.host = site
+            self.title = headline
+        }
+    }
     static func matches(title a: String, host ah: String?, title b: String, host bh: String?) -> Bool {
-        guard let a = title(a), let b = title(b), let ah = host(ah), let bh = host(bh) else { return false }
-        return a == b && ah == bh
+        guard let key = SiteTitle(a, host: ah) else { return false }
+        return key == SiteTitle(b, host: bh)
+    }
+    static func keys(_ entry: ReadingListEntry, evidence: ArticleDuplicateEvidence?) -> Set<String> {
+        var keys: Set<String> = ["url:" + source(entry.url)]
+        for text in [entry.title, evidence?.title].compactMap({ $0 }) {
+            if let key = SiteTitle(text, host: entry.url.host) { keys.insert("title:" + key.host + "\n" + key.title) }
+        }
+        return keys
     }
     static func groups(_ entries: [ReadingListEntry], evidence: [String: ArticleDuplicateEvidence]) -> [[ReadingListEntry]] {
         // Union by either key; an extracted headline can bridge different Reading List titles.
         var parent = Array(entries.indices), owners: [String: Int] = [:]
         func root(_ i: Int) -> Int { var i = i; while parent[i] != i { i = parent[i] }; return i }
         for (i, entry) in entries.enumerated() {
-            var keys = ["url:" + source(entry.url)]
-            if let host = host(entry.url.host) {
-                for text in [entry.title, evidence[entry.id]?.title].compactMap({ $0 }) {
-                    if let title = title(text) { keys.append("title:" + host + "\n" + title) }
-                }
-            }
-            for key in keys {
+            for key in keys(entry, evidence: evidence[entry.id]) {
                 if let owner = owners[key] { parent[root(i)] = root(owner) }
                 else { owners[key] = i }
             }
@@ -74,5 +85,82 @@ enum ArticleDuplicates {
                 if $0.addedAt != $1.addedAt { return ($0.addedAt ?? .distantPast) > ($1.addedAt ?? .distantPast) }
                 return $0.id < $1.id
             }.first
+    }
+}
+
+/// One index per admission run or presentation model. Only identity, title
+/// and ranking metadata survive between calls. A changed headline can split
+/// an old component as well as connecting a new one.
+public final class ReadingListDuplicateIndex: Sendable {
+    private let state = Mutex(State())
+    public init() {}
+
+    public func statuses(for catalog: ReadingListCatalog) -> (groups: [String: String], inactive: Set<String>) {
+        state.withLock {
+            $0.update(catalog.entries, catalog.duplicateEvidence ?? [:], onIndex: {})
+            return ($0.groups, $0.inactive)
+        }
+    }
+
+    func group(for entry: ReadingListEntry, entries: [ReadingListEntry], evidence: [String: ArticleDuplicateEvidence],
+               onIndex: () -> Void = {}) -> [ReadingListEntry] {
+        state.withLock {
+            $0.update(entries, evidence, onIndex: onIndex)
+            guard let offsets = $0.members[entry.id] else { return [entry] }
+            return offsets.map { entries[$0] }
+        }
+    }
+
+    private struct State {
+        var entries: [ReadingListEntry] = []
+        var evidence: [String: ArticleDuplicateEvidence] = [:]
+        var keys: [Int: Set<String>] = [:]
+        var owners: [String: Set<Int>] = [:]
+        var members: [String: [Int]] = [:]
+        var groups: [String: String] = [:]
+        var inactive = Set<String>()
+
+        mutating func update(_ rows: [ReadingListEntry], _ next: [String: ArticleDuplicateEvidence], onIndex: () -> Void) {
+            let rebuild = entries != rows
+            if rebuild { self = State(); entries = rows }
+            var pending = Set<Int>()
+            for (i, row) in rows.enumerated() where rebuild || evidence[row.id] != next[row.id] {
+                onIndex()
+                pending.insert(i)
+                if let previous = members[row.id] { pending.formUnion(previous) }
+                let replacement = ArticleDuplicates.keys(row, evidence: next[row.id])
+                for key in keys[i] ?? [] {
+                    owners[key]?.remove(i)
+                    if owners[key]?.isEmpty == true { owners[key] = nil }
+                }
+                keys[i] = replacement
+                for key in replacement { owners[key, default: []].insert(i) }
+            }
+            evidence = next
+            while let start = pending.first {
+                var indices = [start], visited: Set<Int> = [start], scanned = Set<String>()
+                var cursor = 0
+                while cursor < indices.count {
+                    let index = indices[cursor]
+                    cursor += 1
+                    for key in keys[index] ?? [] where scanned.insert(key).inserted {
+                        for neighbor in owners[key] ?? [] where visited.insert(neighbor).inserted {
+                            indices.append(neighbor)
+                        }
+                    }
+                }
+                pending.subtract(visited)
+                indices.sort()
+                let entries = indices.map { rows[$0] }
+                let grouped = indices.count > 1
+                let winner = grouped ? ArticleDuplicates.winner(entries, evidence: next) : nil
+                for row in entries {
+                    members[row.id] = grouped ? indices : nil
+                    groups[row.id] = grouped ? entries[0].id : nil
+                    if let winner, winner.id != row.id { inactive.insert(row.id) }
+                    else { inactive.remove(row.id) }
+                }
+            }
+        }
     }
 }

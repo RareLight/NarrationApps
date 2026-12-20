@@ -94,6 +94,8 @@ final class AppModel {
     var cancelling = false
     var queueSelection: Set<QueueSelectionID> = []
     let pronunciationPreview = PronunciationPreview()
+    @ObservationIgnored lazy var pronunciationEditor = pronunciationIsInert
+        ? PronunciationEditor(inertEntries: []) : PronunciationEditor()
     var pronunciationIsInert: Bool { preview || storageOverride != nil }
     var pronunciationConfiguration: PronunciationPreviewConfiguration? {
         guard !pronunciationIsInert, !stopping, !running, !runtimeBusy, !modelStorage.isBusy, !speechSetupValidation.hasOwnedWork, speechRuntimeAvailable else { return nil }
@@ -107,6 +109,7 @@ final class AppModel {
     }
     var preferences = SpeechPreferences() { didSet { if oldValue.modelSelection != preferences.modelSelection { voiceSamplePlayer.stop(); pronunciationPreview.stop(); runtimeTestResult = .untested; runtimeVerificationFailed = false }; savePreferences() } }
     var audioCleanupError: String?
+    private var unavailableRecoveryIDs = Set<String>()
     /// Set-and-forget automation preferences; storage-injected models stay manual by default.
     var autoAdmitEnabled = false
     var autoProcessEnabled = false { didSet { saveAutoProcess() } }
@@ -837,11 +840,12 @@ final class AppModel {
             do {
                 let storage = speechStorage
                 var sourceCleanupError: String?
+                var unavailable: Set<String>?
                 if !sweepsBlocked {
                     do { try await coordinator.purgeRemovedReadingListCaches(storage: storage, debugLog: deliveryDebugLog) }
                     catch is CancellationError { return }
                     catch { sourceCleanupError = "Removed-article cache cleanup needs attention; it will retry." }
-                    try await coordinator.recoverTemporaryAudio(storage: storage,
+                    unavailable = try await coordinator.recoverTemporaryAudio(storage: storage,
                         settings: deliverySettings.enabled ? deliverySettings : nil)
                 }
                 let items = try await coordinator.queue(stateRoot: storage.stateRoot)
@@ -873,6 +877,7 @@ final class AppModel {
                 guard progressID == token, audioLibraryRevision == audioRevision, !running else { return }
                 if let result, library.contains(where: { $0.id == result.episode.id && $0.stage == .expired && $0.manualAudioDeletionRequested != true }) { self.result = nil }
                 queueItems = items; savedEpisodes = saved; audioCleanupError = cleanupError
+                if let unavailable { unavailableRecoveryIDs = unavailable }
                 queueSavedDates = Dictionary(uniqueKeysWithValues: library.compactMap { episode in
                     episode.readingListSavedAt.map { (episode.id, $0) }
                 })
@@ -892,7 +897,9 @@ final class AppModel {
                 if deliveryServerChecked { await autoAdmitNewEntries() }
                 if !launchResumeDone {
                     launchResumeDone = true
-                    await resumeInterruptedForAutomation()
+                    await resumeInterruptedForAutomation { [coordinator] item, root in
+                        try await coordinator.resumeInterrupted(item, stateRoot: root)
+                    }
                 } else { maybeAutoProcess() }
             }
             catch {
@@ -1118,20 +1125,33 @@ final class AppModel {
     }
     /// Launch resume: items left .running by a previous Quit are legitimate unfinished work —
     /// re-ready them once, then let automation drain. Failed items stay manual-Retry.
-    private func resumeInterruptedForAutomation() async {
-        guard autoProcessEnabled else { return }
+    func resumeInterruptedForAutomation(_ resume: (SpeechQueueItem, URL) async throws -> SpeechQueueItem?) async {
         let root = storageOverride?.stateRoot ?? AppStorage.managedLibrary
-        for index in queueItems.indices where queueItems[index].state == .running && !stopping {
-            if let item = try? await coordinator.retryQueued(queueItems[index].id, stateRoot: root) {
-                queueItems[index] = item
-            }
+        let token = progressID
+        func eligible() -> Bool {
+            !Task.isCancelled && autoProcessEnabled && !stopping && !autoHalted && !running
+                && !libraryMaintenanceBusy && !libraryReviewRequired && progressID == token
+                && (storageOverride?.stateRoot ?? AppStorage.managedLibrary) == root
         }
-        maybeAutoProcess()
+        let interrupted = queueItems.filter { $0.state == .running }
+        for expected in interrupted {
+            guard eligible() else { return }
+            guard queueItems.contains(expected) else { continue }
+            let updated = try? await resume(expected, root)
+            guard eligible() else { return }
+            guard let updated, let index = queueItems.firstIndex(of: expected) else {
+                refreshLibrary(allowDelivery: false)
+                continue
+            }
+            queueItems[index] = updated
+        }
+        if eligible() { maybeAutoProcess() }
     }
     private func startEnqueueIfNeeded() {
         guard enqueueTask == nil, !admissionQueue.isEmpty else { return }
         let fetch = enqueueFetchOverride
         enqueueTask = Task {
+            let duplicateIndex = ReadingListDuplicateIndex()
             defer {
                 for pending in admissionQueue {
                     if pendingTokens[pending.entry.id] == pending.token {
@@ -1163,7 +1183,7 @@ final class AppModel {
                         generateSummaries: !preview && storageOverride == nil && backendOverride == nil, shouldCommit: { [self] in
                             await MainActor.run { !self.stopping && self.pendingTokens[entry.id] == next.token }
                         }, admissionControl: next.control, hostAdmission: speechWorkCoordinator?.hostAdmission, cpuExecutor: cpuWork,
-                        reprocess: next.reprocess, automatic: next.automatic)
+                        reprocess: next.reprocess, automatic: next.automatic, duplicateIndex: duplicateIndex)
                     admissionQueue.removeAll { $0.token == next.token }
                     if pendingTokens[entry.id] == next.token {
                         pendingAdds[entry.id] = nil; pendingTokens[entry.id] = nil; pendingControls[entry.id] = nil
@@ -1503,6 +1523,7 @@ final class AppModel {
     }
     func audioState(_ episode: Episode) -> UploadItem {
         UploadItem(episode: episode, publication: savedAudioDeliveryStatus(episode),
+            recoveryUnavailable: unavailableRecoveryIDs.contains(episode.id),
             blocked: presentationDeliveryIdentity != nil && deliveryPublicationSettingsHash == presentationDeliveryIdentity && deliveryVerificationFailedIDs.contains(episode.id),
             feedError: presentationDeliveryIdentity != nil && deliveryPublicationSettingsHash == presentationDeliveryIdentity ? deliveryFeedError : nil,
             progress: deliveryBusy ? uploadProgress[episode.id] : nil)

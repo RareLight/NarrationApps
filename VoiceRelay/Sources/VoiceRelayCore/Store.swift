@@ -324,22 +324,39 @@ final class NativeStore {
     func saveCatalog(_ catalog: ReadingListCatalog) throws {
         try execute("INSERT OR REPLACE INTO reading_list_inventory VALUES(1,?)", [String(decoding: try Files.json(catalog), as: UTF8.self)])
     }
+    func queueItem(_ id: String) throws -> SpeechQueueItem? {
+        guard let record = try query("SELECT record FROM speech_queue WHERE article_id=?", [id]).first?.first else { return nil }
+        return try decodeQueueItem(id, record: record, resolveSnapshots: false) { try self.catalog().entries }
+    }
+
+    func queuedEpisode(_ id: String) throws -> Episode? {
+        guard let row = try query("SELECT record,source_key FROM episodes WHERE id=?", [id]).first else { return nil }
+        var episode = try JSONDecoder().decode(Episode.self, from: Data(row[0].utf8))
+        guard episode.id == id else { throw RelayError.storage("The saved episode identity is invalid.") }
+        resolveArticleOrigin(&episode, sourceKey: row[1], entries: try readingListEntriesBySource(), resolveSnapshots: false)
+        return episode
+    }
+
     func queue(resolveSnapshots: Bool = true) throws -> [SpeechQueueItem] {
         guard try query("SELECT name FROM sqlite_master WHERE type='table' AND name='speech_queue'").first != nil else { return [] }
         let entries = try catalog().entries
         return try query("SELECT article_id,record FROM speech_queue ORDER BY rowid").map {
-            var item = try JSONDecoder().decode(SpeechQueueItem.self, from: Data($0[1].utf8))
-            if resolveSnapshots { try NarrationWorkCheckpoint.check() }
-            guard item.id == $0[0] else { throw RelayError.storage("The saved queue identity is invalid.") }
-            if item.sourceHost == nil {
-                item.sourceHost = entries.first { $0.id == item.sourceEntryID }?.url.host
-                if resolveSnapshots, item.sourceHost == nil, let bytes = try? snapshot(articleID: item.id),
-                   let saved = try? JSONDecoder().decode(StoredExtraction.self, from: bytes).review() {
-                    item.sourceHost = saved.page.originalURL.host
-                }
-            }
-            return item
+            try decodeQueueItem($0[0], record: $0[1], resolveSnapshots: resolveSnapshots) { entries }
         }
+    }
+    private func decodeQueueItem(_ id: String, record: String, resolveSnapshots: Bool,
+                                 entries: () throws -> [ReadingListEntry]) throws -> SpeechQueueItem {
+        var item = try JSONDecoder().decode(SpeechQueueItem.self, from: Data(record.utf8))
+        if resolveSnapshots { try NarrationWorkCheckpoint.check() }
+        guard item.id == id else { throw RelayError.storage("The saved queue identity is invalid.") }
+        if item.sourceHost == nil {
+            if let source = item.sourceEntryID { item.sourceHost = try entries().first { $0.id == source }?.url.host }
+            if resolveSnapshots, item.sourceHost == nil, let bytes = try? snapshot(articleID: id),
+               let saved = try? JSONDecoder().decode(StoredExtraction.self, from: bytes).review() {
+                item.sourceHost = saved.page.originalURL.host
+            }
+        }
+        return item
     }
     func saveQueueItem(_ item: SpeechQueueItem) throws {
         let record = String(decoding: try Files.json(item), as: UTF8.self)
@@ -420,12 +437,26 @@ final class PipelineStore: Sendable {
     }
     /// Commit retirement only after the new generation has confirmed feed membership.
     /// The delivery ledger reconstructs owned DELETE intent after a crash.
-    func retireConfirmedDuplicates(settings: DeliverySettings, confirmed: [String: String], blocked: Set<String>) throws -> Bool {
+    func retireConfirmedDuplicates(settings: DeliverySettings, confirmed: [String: String], blocked: Set<String>,
+                                   onCandidate: () -> Void = {}) throws -> Bool {
         try writing { store in
             try store.execute("BEGIN IMMEDIATE")
             do {
                 let episodes = try store.episodes() // newest generation (insertion order) first
                 let inactive = try store.catalog().inactiveDuplicateIDs
+                // Retirement is a direct match, never the transitive headline
+                // grouping used for Reading List admission. Keep insertion order.
+                var byTitle: [ArticleDuplicates.SiteTitle: [Int]] = [:]
+                var bySource: [String: [Int]] = [:]
+                let titles = episodes.map { ArticleDuplicates.SiteTitle($0.title, host: $0.originalSourceHost ?? $0.sourceHost) }
+                for (index, episode) in episodes.enumerated() where episode.stage == .published
+                    && episode.audioHash != nil && episode.info != nil && episode.audioFinalizationComplete != false
+                    && !blocked.contains(episode.id) {
+                    if let key = titles[index] { byTitle[key, default: []].append(index) }
+                    if let key = episode.originalSourceIdentity ?? episode.sourceURL.map(FixtureCoordinator.articleSourceKey) {
+                        bySource[key, default: []].append(index)
+                    }
+                }
                 var retired = Set<String>()
                 for (index, successor) in episodes.enumerated() where successor.stage == .published
                     && successor.replacesDuplicateAudio == true && successor.audioFinalizationComplete != false
@@ -433,18 +464,13 @@ final class PipelineStore: Sendable {
                     && !blocked.contains(successor.id) && !retired.contains(successor.id)
                     && successor.audioHash != nil && confirmed[successor.id] == successor.audioHash
                     && successor.readingListEntryID.map(inactive.contains) != true {
-                    for (previousIndex, candidate) in episodes.enumerated() where previousIndex > index || candidate.replacesDuplicateAudio != true {
-                        var previous = candidate
-                        let sameSource = successor.originalSourceIdentity.map { identity in
-                            identity == (previous.originalSourceIdentity ?? previous.sourceURL.map(FixtureCoordinator.articleSourceKey))
-                        } == true
-                        let sameDuplicate = ArticleDuplicates.matches(title: previous.title, host: previous.originalSourceHost ?? previous.sourceHost,
-                            title: successor.title, host: successor.originalSourceHost ?? successor.sourceHost)
-                        guard previous.id != successor.id, previous.stage == .published,
-                              previous.audioHash != nil, previous.info != nil,
-                              previous.audioFinalizationComplete != false, !retired.contains(previous.id),
-                              !blocked.contains(previous.id),
-                              (successor.reprocessesArticleAudio == true ? sameSource : sameDuplicate) else { continue }
+                    let candidates = successor.reprocessesArticleAudio == true
+                        ? successor.originalSourceIdentity.flatMap { bySource[$0] }
+                        : titles[index].flatMap { byTitle[$0] }
+                    for previousIndex in candidates ?? [] where previousIndex > index || episodes[previousIndex].replacesDuplicateAudio != true {
+                        onCandidate()
+                        var previous = episodes[previousIndex]
+                        guard previous.id != successor.id, !retired.contains(previous.id) else { continue }
                         // Older remote-only history can be discovered after the new
                         // local admission, so its row insertion time is not its age.
                         previous.stage = .expired; previous.manualAudioDeletionRequested = true

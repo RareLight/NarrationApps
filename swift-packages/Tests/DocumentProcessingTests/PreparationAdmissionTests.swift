@@ -51,6 +51,17 @@ final class PreparationAdmissionTests: XCTestCase, @unchecked Sendable {
             try DocumentReader.bookCover(input)
         }) { XCTAssertTrue($0 is CancellationError) }
     }
+    func testCaptionPageIndexRespectsSpokenTextAndPageIdentity() throws {
+        for count in [500, 1000, 10_000] {
+            var blocks = (0..<count).map { ContentBlock(kind: .paragraph, text: "Prose", pdfPageIndex: $0) }
+            XCTAssertTrue(try DocumentImages.captionPages(blocks).isEmpty)
+            blocks.append(.init(kind: .caption, text: "Hidden", narrationText: "", pdfPageIndex: 1))
+            blocks.append(.init(kind: .caption, text: "Visible", pdfPageIndex: count - 1))
+            blocks.append(.init(kind: .caption, text: "", narrationText: "Generated", pdfPageIndex: 0))
+            XCTAssertEqual(try DocumentImages.captionPages(blocks), [0, count - 1])
+        }
+    }
+
     func testPDFCPUWaitDoesNotConsumeOCRBudgetAndRecognitionStaysOutsideCPU() async throws {
         let clock = PreparationClock(), executor = PreparationExecutor(clock), calls = PreparationCalls()
         let data = try PDFLayoutTests.fixture(pages: 2)

@@ -157,7 +157,8 @@ source URL. It chooses readable full text over a paywall preview or failed copy.
 Among copies within 5% of the longest extracted prose, the most recently saved
 wins. Dates help choose the copy; they are not part of duplicate matching.
 Other copies stay visible in Articles. A matching completed recording suppresses
-new automatic narration for the group. Use **Re-process Audio** on the completed
+new automatic narration for the group, even when VoiceRelay finds the match
+only after reading the article headlines. Use **Re-process Audio** on the completed
 article when you want a new recording — the same arrow regenerates a current
 article whose server audio was deleted, once its server cleanup settles.
 VoiceRelay confirms the replacement audio
@@ -333,6 +334,14 @@ text under the same episode identity and captured voice; failed rows stay manual
 Destination changes recreate released bytes and preserve old-host files. There is
 no audio-folder preference or scheduled retention policy.
 
+If both the local recording and usable saved text are missing, **Upload Queue**
+flags the affected episode. Recovery continues for other episodes. Saving a
+removed URL again does not restore its old text. **Re-process Audio** on the
+current save fetches the article again if the saved text is missing or damaged.
+The new recording may reflect changes to the article. To recover the original
+text, restore a library backup that contains it. Existing server copies stay in
+place during recovery.
+
 ### Understand removal actions
 
 | Action | Removes | Preserves |
@@ -417,6 +426,14 @@ domain. The running app owns processing/publishing. Optional login startup regis
 ordinary app with macOS; there is no separate background agent or daemon.
 Private legacy environments, customized state and published files are preserved
 in their existing locations and never silently imported.
+
+**Settings → General → Backup & Restore Settings → Export JSON…** saves text size,
+voice, narration, transcript, article, automatic generation and debug logging
+preferences with the shared dictionary. The save dialog opens in **Downloads**.
+**Import JSON…** lets you replace
+either part or both. Check the automation and archive choices before importing.
+The dictionary also affects Libro. Publishing, VoiceServer, login startup and
+the Reading List location stay local. [Backup details and exclusions](../../docs/PRONUNCIATION.md#settings-and-pronunciation-backups).
 
 **Troubleshooting → Library backup** exports retained text, inventory, queue,
 episode history and delivery bookkeeping using SQLite backup, including WAL

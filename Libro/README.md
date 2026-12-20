@@ -30,6 +30,9 @@ Kokoro, Soprano, Qwen3-TTS, Chatterbox Turbo or Orpheus. Your original documents
    to choose an output folder, and edit output names in the queue if needed.
 4. Press the green **Start** control, or **Start Queue** (⌘⇧G). If files already
    exist, choose **Overwrite Existing**, **Skip Existing** or **Cancel**.
+   Each batch can generate up to 1,000 documents after skipped files are
+   excluded. For larger imports, remove some queued documents and add them
+   again after the first batch finishes.
 5. Play finished audio from its row or reveal it in Finder.
 
 Fresh settings start with **Kokoro (Recommended)** and **Heart at 1.0×**. Model, voice and speed are remembered for the next launch. Changes made during a
@@ -67,7 +70,9 @@ issues show diagnostics. Closing a preview cancels its remaining text analysis.
 and checks captured source/destination identities and settings. Opening does not
 start speech; **Resume** starts remaining work using the captured voice,
 pronunciation, narration and replacement consent. Completed outputs are verified
-and excluded. A changed source or destination fails closed; restore the original
+and excluded. If you already reimported a file, Resume uses its existing queue
+position and the saved batch settings. Adding other files keeps the resumed
+documents in the queue. A changed source or destination fails closed; restore the original
 location or create a new batch. **Discard Checkpoints…** removes only private
 recovery data and preserves source files and completed recordings. Interrupted
 records remain until resumed or explicitly discarded; fully settled, verified
@@ -134,6 +139,13 @@ Audio levels are never normalized or adjusted. See
 [audio details](../docs/ARCHITECTURE.md#audio).
 
 ## Settings, storage and troubleshooting
+
+In **Settings → General → Backup & Restore Settings**, choose **Export JSON…**
+to save Libro’s text size, voice, document options, CPU limit, output format,
+debug logging preference and the shared dictionary. The save dialog opens in
+**Downloads**. **Import JSON…** lets
+you replace settings, pronunciations or both. Replacing pronunciations affects
+VoiceRelay too. Keep the file private. [Backup details and exclusions](../docs/PRONUNCIATION.md#settings-and-pronunciation-backups).
 
 **Pronunciation** edits the dictionary shared with VoiceRelay. Its **Play** action
 renders a live preview using the selected model, voice and speed; unlike Play

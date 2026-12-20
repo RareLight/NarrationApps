@@ -4,6 +4,18 @@ import Pronunciation
 @testable import NarrationCore
 
 final class PDFContinuationTests: XCTestCase {
+    func testProjectionDistinguishesExhaustionFromMalformedRanges() throws {
+        let source = try MappedProjection.source("A", block: 0, canonical: false)
+        func expand(_ count: Int) throws -> MappedProjection {
+            try source.applying([.init(range: NSRange(location: 0, length: 1),
+                                      replacement: String(repeating: "b", count: count), rule: "test")])
+        }
+        XCTAssertEqual(try expand(264).text.count, 264)
+        XCTAssertThrowsError(try expand(265)) { XCTAssertTrue($0 is MappingBudgetExceeded) }
+        XCTAssertThrowsError(try source.applying([.init(range: NSRange(location: 2, length: 1),
+            replacement: "", rule: "test")])) { XCTAssertTrue($0 is NarrationError) }
+    }
+
     private func document(ending: String = "The account continues across the page into a quieter place", beginning: String = "where SQLite carries the story forward in the next paragraph.") -> SemanticDocument {
         let texts = [["This first full line establishes the width of the text column.", "A second ordinary sentence establishes the style of this page.", ending],
                      [beginning, "A second full line continues the same column and its style.", "A final full sentence closes this carefully preserved paragraph."]]

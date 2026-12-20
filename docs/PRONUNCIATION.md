@@ -26,6 +26,34 @@ changes. Corrupt, unknown-version or oversized files produce an error; they are
 never silently reset. Normal app fixtures and Canvas previews use isolated/inert
 state and do not read the user's dictionary.
 
+## Settings and pronunciation backups
+
+1. Finish any pending edits in **Pronunciation**. In **Settings → General →
+   Backup & Restore Settings**, choose **Export JSON…**. The save dialog opens
+   in **Downloads**. You can choose another folder. Save a separate file for
+   each app whose settings you want to keep.
+2. On the destination Mac, choose **Import JSON…** and open the file. Review
+   the settings and entry counts. Clear either checkbox to keep that part
+   unchanged. A file from the other app offers only shared pronunciations.
+3. Choose **Import** to replace the selected data. Replacing pronunciations
+   affects **both apps** and removes entries absent from the backup. An empty
+   list clears the dictionary. If the shared dictionary changes during review,
+   open the file again and review the updated counts.
+
+If the saved dictionary cannot be read, a backup from the same app can still
+restore settings. The pronunciation option stays disabled and the file on
+disk stays untouched. A backup from the other app requires a readable
+dictionary or a Mac where no dictionary has been saved yet.
+
+The JSON is unencrypted. Keep it private because rules can contain names and
+document titles, and voice settings can contain custom instructions. Only
+import trusted files. The backup includes advanced pronunciation rules and
+saved voice choices. Models and reference recordings need separate setup.
+Credentials, folders, file access, login startup, Publishing, VoiceServer,
+library contents, artwork and recordings stay out of the file.
+Existing recordings stay unchanged. The JSON limit is 2 MiB and the saved
+dictionary limit remains 1 MiB.
+
 ## Matching and narration
 
 All voices read only the hostname of recognized HTTP(S) and `www.` addresses.

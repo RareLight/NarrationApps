@@ -10,6 +10,17 @@ import Pronunciation
 /// Explicit private batch recovery. Opening a record never starts work. The app
 /// must restore file access and obtain an explicit Resume before running it.
 public final class LibroBatchRecovery: @unchecked Sendable {
+    public static let maximumDocuments = 1_000
+    public struct OversizedBatch: LocalizedError, Sendable {
+        let count: Int
+        public var errorDescription: String? {
+            "You selected \(count.formatted()) documents. Select up to \(maximumDocuments.formatted()) at a time and generate the rest in another batch."
+        }
+    }
+    public static func validateSize(_ count: Int) throws {
+        guard count <= maximumDocuments else { throw OversizedBatch(count: count) }
+    }
+
     private struct FileProof: Codable, Equatable {
         let bytes: Int64, device: UInt64, inode: UInt64, sha256: String
         var unpackedEPUB: Bool? = nil
@@ -71,6 +82,7 @@ public final class LibroBatchRecovery: @unchecked Sendable {
     private var queueWriteFailed = false
 
     public convenience init(directory: URL, request: BatchRequest, pronunciations: PronunciationDictionary? = nil) throws {
+        try Self.validateSize(request.documents.count)
         _ = try BatchPlanner.ValidationContext(request)
         let dictionary = pronunciations ?? request.pronunciations
         var settings = request.settings; settings.savedChoices = nil
@@ -107,7 +119,7 @@ public final class LibroBatchRecovery: @unchecked Sendable {
             let manifest = try capture ?? JSONDecoder().decode(Manifest.self, from: Self.read("batch.json", fd: fd, maximum: 16 * 1_024 * 1_024))
             let ids = Set(manifest.documents.map(\.id))
             guard CPUTextPreparation.validates(manifest.textPreparationWorkers ?? 1),
-                  !ids.isEmpty, manifest.documents.count <= 1_000, ids.count == manifest.documents.count, manifest.settings.isValid,
+                  !ids.isEmpty, manifest.documents.count <= Self.maximumDocuments, ids.count == manifest.documents.count, manifest.settings.isValid,
                   manifest.output.isFileURL, manifest.workspace.isFileURL, manifest.approved.isSubset(of: ids),
                   try PronunciationDictionary(entries: manifest.entries).fingerprint == manifest.pronunciationFingerprint else { throw SpeechFailure(.invalidInput) }
             switch manifest.version {

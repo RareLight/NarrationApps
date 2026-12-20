@@ -61,15 +61,84 @@ public enum NarrationPlanner {
     }
     private enum OptionalLayoutBudget: Error { case exceeded }
     public static func prepare(_ article: SemanticDocument, limit: Int = 480, settings: SpeechSettings = .init(), profile: NarrationProfile = .document, pronunciations: PronunciationDictionary = .empty, purpose: NarrationPlanPurpose = .preview, options: NarrationOptions = .init(), checkpoint: @Sendable () throws -> Void = { try NarrationWorkCheckpoint.check() }) throws -> NarrationPlan {
-        do { return try prepare(article, limit: limit, settings: settings, profile: profile, pronunciations: pronunciations, purpose: purpose, options: options, layoutEnabled: true, checkpoint: checkpoint) }
-        catch OptionalLayoutBudget.exceeded {
-            // Optional layout work must not turn a readable book into a failure.
-            // Replan once, before any G2P or inference, retaining all PDF prose.
-            let plain = try prepare(article, limit: limit, settings: settings, profile: profile, pronunciations: pronunciations, purpose: purpose, options: options, layoutEnabled: false, checkpoint: checkpoint)
-            return .init(version: plain.version, chunks: plain.chunks,
-                         notices: plain.notices + ["PDF layout changes exceeded the source-mapping budget and were skipped; source text is retained."], omissions: plain.omissions, documentTitle: article.title)
+        do {
+            return try withLayoutFallback(title: article.title) { enabled in
+                try prepare(article, limit: limit, settings: settings, profile: profile, pronunciations: pronunciations,
+                            purpose: purpose, options: options, layoutEnabled: enabled, checkpoint: checkpoint)
+            }
+        } catch let exhaustion as MappingBudgetExceeded {
+            throw NarrationError.invalidInput(exhaustion.message)
         }
     }
+
+    private static func withLayoutFallback(title: String?, plan: (Bool) throws -> NarrationPlan) throws -> NarrationPlan {
+        do { return try plan(true) }
+        catch OptionalLayoutBudget.exceeded {
+            let plain = try plan(false)
+            return .init(version: plain.version, chunks: plain.chunks,
+                         notices: plain.notices + ["PDF layout changes exceeded the source-mapping budget and were skipped; source text is retained."], omissions: plain.omissions, documentTitle: title)
+        }
+    }
+
+    /// Stateful only for cues that must be spoken once in narration order.
+    private struct BlockProjection {
+        let article: SemanticDocument
+        let layout: PDFLayoutAnalysis.Result
+        let equations: PDFEquationNarration.Result
+        let citations: AcademicCitations.Result
+        let canonical: Bool
+        let optionalLayout: Bool
+        var announcedComplexEquations = false
+
+        mutating func projectedBlock(_ index: Int) throws -> MappedProjection {
+            do {
+                let block = article.blocks[index]
+                func scientific(_ base: MappedProjection) throws -> MappedProjection {
+                    let mapped = try base.replacingSourceRanges(equations.edits[index] ?? [])
+                    // Mappings are now in actual narration order, including
+                    // reconstructed columns and deferred footnotes.
+                    var duplicates: [ProjectionEdit] = []
+                    for run in mapped.mappings where run.rule == PDFEquationNarration.complexCueRule && run.spokenLength > 0 {
+                        if announcedComplexEquations {
+                            duplicates.append(.init(range: NSRange(location: run.spokenLocation, length: run.spokenLength), replacement: " ", rule: PDFEquationNarration.complexCueRule))
+                        }
+                        announcedComplexEquations = true
+                    }
+                    return duplicates.isEmpty ? mapped : try mapped.applying(duplicates)
+                }
+                if let order = layout.readingOrder[index] {
+                    let ordered = try MappedProjection.orderedPDF(block.text, block: index, lines: order,
+                        margins: layout.byBlock[index] ?? [], wordCuts: layout.wordCuts[index] ?? [], lineJoins: layout.lineJoins[index] ?? [:], letterCuts: layout.letterCuts[index] ?? [], citations: citations.ranges[index] ?? [], canonical: canonical)
+                    let processed = try scientific(ordered)
+                    return try citations.ranges[index] != nil ? processed.cleaningCitationWhitespace() : processed
+                }
+                let mapped = try MappedProjection.source(block.text, block: index, canonical: canonical)
+                let margins = try layout.byBlock[index].map { try mapped.removingSourceRanges($0) } ?? mapped
+                let joined = try layout.wordCuts[index].map { try margins.removingSourceRanges($0, rule: PDFWordJoining.rule) } ?? margins
+                let letters = try layout.letterCuts[index].map { try joined.removingSourceRanges($0, rule: "pdf-letter-spacing-1") } ?? joined
+                let cited = try citations.ranges[index].map { try letters.removingSourceRanges($0, rule: "academic-citation-1").cleaningCitationWhitespace() } ?? letters
+                return try scientific(cited)
+            } catch is MappingBudgetExceeded where optionalLayout {
+                throw OptionalLayoutBudget.exceeded
+            }
+        }
+
+        mutating func joined(start: Int, excluding excluded: Set<Int>) throws -> (MappedProjection, [Int], Bool) {
+            var indices = [start], last = start, mapped = try projectedBlock(start)
+            do {
+                while layout.joins.contains(last), indices.count < 16, !excluded.contains(last + 1) {
+                    let direct = layout.directJoins.contains(last)
+                    last += 1
+                    indices.append(last)
+                    mapped = try mapped.joining(projectedBlock(last), directly: direct)
+                }
+            } catch is MappingBudgetExceeded where optionalLayout {
+                throw OptionalLayoutBudget.exceeded
+            }
+            return (mapped, indices, layout.joins.contains(last))
+        }
+    }
+
     private static func prepare(_ article: SemanticDocument, limit: Int = 480, settings: SpeechSettings = .init(), profile: NarrationProfile = .document, pronunciations: PronunciationDictionary = .empty, purpose: NarrationPlanPurpose, options: NarrationOptions, layoutEnabled: Bool, checkpoint: @Sendable () throws -> Void) throws -> NarrationPlan {
         try checkpoint()
         let pronunciations = try pronunciations.resolving(language: settings.languageCode, documentTitle: article.title, model: settings.model.rawValue)
@@ -93,7 +162,8 @@ public enum NarrationPlanner {
         var emitted: Set<String> = []
         var imageCredits: Set<String> = []
         var lastOmission: ContentBlock.Kind?
-        var announcedComplexEquations = false
+        var blockProjection = BlockProjection(article: article, layout: layout, equations: equations, citations: citations,
+                                         canonical: !pronunciations.entries.isEmpty, optionalLayout: hasLayoutChanges)
         func emit(_ text: String, indices: [Int], boundary: SpeechBoundary = .paragraph, mappingBlock: Int? = nil, projection: MappedProjection? = nil) throws {
             try checkpoint()
             if !text.isEmpty { lastOmission = nil }
@@ -125,38 +195,6 @@ public enum NarrationPlanner {
                     pronunciationApplications: purpose == .speechPreparation ? applications : nil, sourceMappings: mappings)) }
             }
         }
-        func projectedBlock(_ index: Int) throws -> MappedProjection {
-            do {
-                let block = article.blocks[index]
-                func scientific(_ base: MappedProjection) throws -> MappedProjection {
-                    let mapped = try base.replacingSourceRanges(equations.edits[index] ?? [])
-                    // Mappings are now in actual narration order, including
-                    // reconstructed columns and deferred footnotes.
-                    var duplicates: [ProjectionEdit] = []
-                    for run in mapped.mappings where run.rule == PDFEquationNarration.complexCueRule && run.spokenLength > 0 {
-                        if announcedComplexEquations {
-                            duplicates.append(.init(range: NSRange(location: run.spokenLocation, length: run.spokenLength), replacement: " ", rule: PDFEquationNarration.complexCueRule))
-                        }
-                        announcedComplexEquations = true
-                    }
-                    return duplicates.isEmpty ? mapped : try mapped.applying(duplicates)
-                }
-                if let order = layout.readingOrder[index] {
-                    let ordered = try MappedProjection.orderedPDF(block.text, block: index, lines: order,
-                        margins: layout.byBlock[index] ?? [], wordCuts: layout.wordCuts[index] ?? [], lineJoins: layout.lineJoins[index] ?? [:], letterCuts: layout.letterCuts[index] ?? [], citations: citations.ranges[index] ?? [], canonical: !pronunciations.entries.isEmpty)
-                    let processed = try scientific(ordered)
-                    return try citations.ranges[index] != nil ? processed.cleaningCitationWhitespace() : processed
-                }
-                let mapped = try MappedProjection.source(block.text, block: index, canonical: !pronunciations.entries.isEmpty)
-                let margins = try layout.byBlock[index].map { try mapped.removingSourceRanges($0) } ?? mapped
-                let joined = try layout.wordCuts[index].map { try margins.removingSourceRanges($0, rule: PDFWordJoining.rule) } ?? margins
-                let letters = try layout.letterCuts[index].map { try joined.removingSourceRanges($0, rule: "pdf-letter-spacing-1") } ?? joined
-                let cited = try citations.ranges[index].map { try letters.removingSourceRanges($0, rule: "academic-citation-1").cleaningCitationWhitespace() } ?? letters
-                return try scientific(cited)
-            } catch NarrationError.invalidInput(let reason) where reason.contains("budget") {
-                throw OptionalLayoutBudget.exceeded
-            }
-        }
         func content(_ index: Int) throws {
             let block = article.blocks[index]
             if excludedBlocks.contains(index) { return }
@@ -164,7 +202,7 @@ public enum NarrationPlanner {
             var text = NarrationText.normalizeWhitespace(block.narrationText ?? block.text)
             var projection: MappedProjection?
             if layout.byBlock[index] != nil || layout.wordCuts[index] != nil || layout.letterCuts[index] != nil || layout.readingOrder[index] != nil || citations.ranges[index] != nil || equations.edits[index] != nil {
-                let mapped = try projectedBlock(index)
+                let mapped = try blockProjection.projectedBlock(index)
                 text = mapped.text; projection = mapped
             }
             if block.kind == .caption,
@@ -224,17 +262,9 @@ public enum NarrationPlanner {
             if joined.contains(index) || excludedBlocks.contains(index) { continue }
             if block.kind == .footnote && options.notes == .endOfDocument { continue }
             if layout.joins.contains(index) {
-                var indices = [index], last = index, mapped = try projectedBlock(index)
-                do {
-                    while layout.joins.contains(last), indices.count < 16, !excludedBlocks.contains(last + 1) {
-                        let direct = layout.directJoins.contains(last)
-                        last += 1; indices.append(last); joined.insert(last)
-                        mapped = try mapped.joining(projectedBlock(last), directly: direct)
-                    }
-                } catch NarrationError.invalidInput(let reason) where reason.contains("budget") {
-                    throw OptionalLayoutBudget.exceeded
-                }
-                try emit(mapped.text, indices: indices, boundary: layout.joins.contains(last) ? .continuation : .paragraph, mappingBlock: index, projection: mapped)
+                let (mapped, indices, continues) = try blockProjection.joined(start: index, excluding: excludedBlocks)
+                joined.formUnion(indices.dropFirst())
+                try emit(mapped.text, indices: indices, boundary: continues ? .continuation : .paragraph, mappingBlock: index, projection: mapped)
             } else if block.kind == .footnote {
                 notices.append("Block \(index): standalone footnote read with spoken boundary cues.")
                 try emit("Footnote:", indices: [index], boundary: .continuation); try content(index); try emit("End Footnote", indices: [index], boundary: .footnote)

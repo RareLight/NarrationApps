@@ -652,7 +652,7 @@ private final class RuntimeInstallationProbe: @unchecked Sendable {
 }
 
 
-@Test @MainActor func offlineSetupFailureDoesNotSuggestAConnectionAndInstallationExplainsDownloadRecovery() async throws {
+@Test @MainActor func offlineSetupFailureAndInstallationExplainLocalRecovery() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("voicerelay-setup-guidance-\(UUID())")
     defer { try? FileManager.default.removeItem(at: root) }
     let suite = "voicerelay-setup-guidance-\(UUID())", defaults = try #require(UserDefaults(suiteName: suite))
@@ -662,10 +662,12 @@ private final class RuntimeInstallationProbe: @unchecked Sendable {
     model.startSpeechSetupValidation()
     model.checkSpeechRuntime(); await model.waitForRuntimeSetup()
     guard case .failure(let offline) = model.runtimeTestResult else { Issue.record("Check should fail"); return }
-    #expect(offline.contains("offline") && !offline.contains("connection"))
+    #expect(offline.localizedCaseInsensitiveContains("offline") && !offline.localizedCaseInsensitiveContains("connection"))
+    #expect(offline.contains("model folder"))
     model.installSpeechRuntime(); await model.waitForRuntimeSetup()
     guard case .failure(let installation) = model.runtimeTestResult else { Issue.record("Install should fail"); return }
-    #expect(installation.contains("internet connection"))
+    #expect(installation.contains("folder") && installation.contains("storage"))
+    #expect(installation.contains("retry") && !installation.contains("internet connection"))
     #expect(!FileManager.default.fileExists(atPath: root.path))
     await model.shutdown()
 }

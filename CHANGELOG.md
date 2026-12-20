@@ -7,6 +7,11 @@ history only - they are not release or distribution acceptance.
 
 ## Unreleased
 
+- Both apps export portable settings and the shared pronunciation dictionary
+  to one JSON file. Import can restore either part separately.
+- Libro’s existing `2026.12.1` version now comes from `Version.xcconfig` in
+  both Debug and Release.
+
 - VoiceRelay opens the model-folder picker in the current window and shows
   specific model setup errors in Settings. Model repair can resume interrupted
   downloads from verified shared-cache files.

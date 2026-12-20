@@ -132,6 +132,37 @@ private func duplicatePage(_ url: URL, paragraphs: Int = 8, blocked: Bool = fals
     #expect(try await coordinator.queue(stateRoot: storage.stateRoot).map(\.id) == [next.id])
 }
 
+@Test func automaticAdmissionProtectsCompletedAudioWhenExtractionJoinsGroups() async throws {
+    let (root, storage) = duplicateStorage(); defer { try? FileManager.default.removeItem(at: root) }
+    let first = duplicateEntry("first", title: "Short saved title", date: 1)
+    let second = duplicateEntry("second", title: "Other saved title", date: 2)
+    let coordinator = FixtureCoordinator()
+    _ = try await coordinator.reconcile(.init(entries: [first], skippedEntries: 0), stateRoot: storage.stateRoot)
+    let original = try await coordinator.enqueueReadingList(first.id, storage: storage, preferences: .init(),
+        fetch: { duplicatePage($0, paragraphs: 2) }, describeImages: false, automatic: true)
+    do {
+        let store = try NativeStore(url: storage.profile.database)
+        var episode = try #require(try store.queuedEpisode(original.id))
+        episode.stage = .published; episode.audioFinalizationComplete = true
+        episode.audioHash = String(repeating: "a", count: 64)
+        episode.info = AudioInfo(duration: 1, byteLength: 1, sampleRate: 24000, channels: 1, codec: "aac")
+        try store.save(episode)
+        try store.execute("DELETE FROM speech_queue WHERE article_id=?", [original.id])
+    }
+    _ = try await coordinator.reconcile(.init(entries: [first, second], skippedEntries: 0), stateRoot: storage.stateRoot)
+    #expect(try await coordinator.automaticAdmission(stateRoot: storage.stateRoot).entries == [second])
+    await #expect(throws: CancellationError.self) {
+        try await coordinator.enqueueReadingList(second.id, storage: storage, preferences: .init(),
+            fetch: { duplicatePage($0, paragraphs: 8) }, describeImages: false, automatic: true)
+    }
+    #expect(try await coordinator.queue(stateRoot: storage.stateRoot).isEmpty)
+    let saved = try await coordinator.library(storage: storage)
+    #expect(saved.map(\.id) == [original.id] && saved.first?.stage == .published)
+    let replacement = try await coordinator.enqueueReadingList(first.id, storage: storage, preferences: .init(),
+        fetch: { duplicatePage($0) }, describeImages: false, reprocess: true)
+    #expect(replacement.id != original.id && replacement.sourceEntryID == first.id)
+}
+
 @Test func duplicateComparisonPrunesPendingLoserWhenRecoveredHeadlinesRevealMatch() async throws {
     let (root, storage) = duplicateStorage(); defer { try? FileManager.default.removeItem(at: root) }
     let first = duplicateEntry("first", title: "Short saved title", date: 1)
@@ -312,4 +343,63 @@ private func duplicatePage(_ url: URL, paragraphs: Int = 8, blocked: Bool = fals
     let nextSnapshot = try reader.snapshot(articleID: next.id)
     let firstSnapshot = try reader.snapshot(articleID: first.id)
     #expect(nextSnapshot != nil && firstSnapshot != nil)
+}
+
+@Test func retirementSkipsUnrelatedCandidates() throws {
+    let (root, storage) = duplicateStorage(); defer { try? FileManager.default.removeItem(at: root) }
+    let database = try ManagedSpeechStorage.prepareLibrary(stateRoot: storage.stateRoot)
+    var settings = DeliverySettings()
+    settings.feedFolderURL = URL(string: "https://dav.example/feed/")
+    var confirmed: [String: String] = [:]
+    let pipeline = try PipelineStore(databaseURL: database)
+    for count in [100, 200, 400] {
+        try pipeline.writing { store in
+            for i in confirmed.count..<count {
+                var item = try store.episode(sourceKey: "history-\(i)", settings: storage.profile)
+                item.title = "Different article \(i)"; item.originalSourceHost = "example.org"
+                item.stage = .published; item.replacesDuplicateAudio = true
+                item.audioHash = String(repeating: "a", count: 64)
+                item.info = AudioInfo(duration: 1, byteLength: 1, sampleRate: 24000, channels: 1, codec: "aac")
+                item.delivery = DeliveryState(status: .uploaded, remotePath: settings.remoteMediaPath(item.id))
+                item.delivery?.destinationURL = settings.feedFolderURL
+                try store.save(item)
+                confirmed[item.id] = item.audioHash
+            }
+        }
+        var comparisons = 0
+        let changed = try pipeline.retireConfirmedDuplicates(settings: settings, confirmed: confirmed, blocked: []) {
+            comparisons += 1
+        }
+        #expect(!changed)
+        #expect(comparisons == 0)
+    }
+}
+
+@Test func admissionIndexTracksBridgesSplitsAndStableCatalogs() throws {
+    for size in [50, 100, 200] {
+        var catalog = ReadingListCatalog()
+        let entries = (0..<size).map { duplicateEntry("entry-\($0)", title: "Article \($0)") }
+        catalog.reconcile(.init(entries: entries, skippedEntries: 0))
+        let index = ReadingListDuplicateIndex()
+        var evidence: [String: ArticleDuplicateEvidence] = [:]
+        var indexed = 0
+        for entry in entries {
+            let group = index.group(for: entry, entries: entries, evidence: evidence) { indexed += 1 }
+            #expect(group == [entry])
+            evidence[entry.id] = ArticleDuplicateEvidence(entry: entry, review: nil)
+        }
+        #expect(indexed <= size * 2)
+        for headline in ["Article 1", "Article 2", "Independent"] {
+            evidence[entries[0].id] = ArticleDuplicateEvidence(entry: duplicateEntry("e", title: headline), review: nil)
+            evidence[entries[1].id] = ArticleDuplicateEvidence(entry: duplicateEntry("e", title: "Article 2"), review: nil)
+            catalog.duplicateEvidence = evidence
+            let group = index.group(for: entries[0], entries: entries, evidence: evidence)
+            #expect(group == ArticleDuplicates.groups(entries, evidence: evidence).first { $0.contains(entries[0]) })
+            let status = index.statuses(for: catalog)
+            #expect(status.groups == catalog.duplicateStatuses.groups)
+            #expect(status.inactive == catalog.inactiveDuplicateIDs)
+        }
+        catalog.reconcile(.init(entries: [entries[1]], skippedEntries: 0))
+        #expect(index.statuses(for: catalog).groups.isEmpty)
+    }
 }

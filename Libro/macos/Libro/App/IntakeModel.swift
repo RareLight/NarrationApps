@@ -176,6 +176,7 @@ final class IntakeModel {
     var voices = [SpeechSettings.defaultKokoroVoice]
     let voiceSamplePlayer = AudioPreviewPlayer()
     let pronunciationPreview = PronunciationPreview()
+    let pronunciationEditor = PronunciationEditor()
     var pronunciationConfiguration: PronunciationPreviewConfiguration? {
         guard assetsReady, !modelStorage.isBusy, !setupVerificationFailed, !isGenerating, !isPreparingModel, !hasOwnedProbe, !speechSetupValidation.hasOwnedWork, let root = workspace?.url else { return nil }
         return .init(worker: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LibroSpeechWorker"), workspace: root, settings: settings, priority: .interactive, workCoordinator: speechWorkCoordinator)
@@ -220,7 +221,10 @@ final class IntakeModel {
     var describeImages = UserDefaults.standard.object(forKey: "LibroDescribeImages") as? Bool ?? true {
         didSet { UserDefaults.standard.set(describeImages, forKey: "LibroDescribeImages") }
     }
-    var activeBatch: BatchRequest?
+    private var activeDocuments = ActiveDocumentIndex([])
+    var activeBatch: BatchRequest? {
+        didSet { activeDocuments = ActiveDocumentIndex(activeBatch?.documents ?? []) }
+    }
     var queueControl: BatchQueueControl?
     var queueState: BatchQueueState?
     var batchOrder: [UUID] = []
@@ -252,11 +256,13 @@ final class IntakeModel {
     var playingDocument: UUID?
     var reopenWindow: (() -> Void)?
     var isGenerating: Bool { activeBatch != nil }
-    var activeIDs: Set<UUID> { Set(activeBatch?.documents.map(\.id) ?? []) }
-    var candidates: [InputDocument] { documents.filter { !activeIDs.contains($0.id) && !skippedExisting.contains($0.id) && (outcomes[$0.id] == nil || retryQueued.contains($0.id)) } }
+    var activeIDs: Set<UUID> { activeDocuments.ids }
+    var candidates: [InputDocument] {
+        let active = activeIDs
+        return documents.filter { !active.contains($0.id) && !skippedExisting.contains($0.id) && (outcomes[$0.id] == nil || retryQueued.contains($0.id)) }
+    }
     var displayedDocuments: [InputDocument] {
-        let active = Dictionary(uniqueKeysWithValues: (activeBatch?.documents.map(\.input) ?? []).map { ($0.id, $0) })
-        return batchOrder.compactMap { active[$0] } + documents.filter { !activeIDs.contains($0.id) }
+        activeDocuments.displayed(order: batchOrder, documents: documents)
     }
     var hasFinished: Bool { !outcomes.isEmpty || !skippedExisting.isEmpty }
     var selectedDocument: InputDocument? { selection.count == 1 ? displayedDocuments.first { selection.contains($0.id) } : nil }
@@ -328,7 +334,7 @@ final class IntakeModel {
     var recoveryBusy = false
     @ObservationIgnored private var openedRecovery: LibroBatchRecovery?
     @ObservationIgnored private var recoveredRequest: BatchRequest?
-    var canResumeRecovery: Bool { recoveredRequest != nil && !isGenerating && !recoveryBusy }
+    var canResumeRecovery: Bool { recoveredRequest != nil && !isGenerating && !recoveryBusy && !busy }
     private var outputScopes: [UUID: DirectoryAccess] = [:]
     private var savedNames: [UUID: String] = [:]
     private var activity: NSObjectProtocol?
@@ -1037,6 +1043,7 @@ final class IntakeModel {
                 }
                 guard let selection = QueueProcessingSelection(plans: plans, choice: choice) else { return }
                 try Task.checkCancellation()
+                try selection.validateSize()
                 if selection.documents.isEmpty {
                     skippedExisting.formUnion(selection.skipped)
                     retryQueued.subtract(selection.skipped)
@@ -1112,7 +1119,7 @@ final class IntakeModel {
                     if summary.cancelled, outcome.state == .cancelled { retryQueued.insert(outcome.id) }
                     if outcome.state == .published {
                         outputScopes[outcome.id] = outputScope
-                        savedNames[outcome.id] = request.documents.first { $0.id == outcome.id }?.relativeOutput
+                        savedNames[outcome.id] = activeDocuments.plans[outcome.id]?.relativeOutput
                     }
                 }
                 batchSummary = summary
@@ -1250,12 +1257,12 @@ final class IntakeModel {
 
     func outputName(_ document: InputDocument) -> String {
         if outcomes[document.id]?.state == .published, !retryQueued.contains(document.id), let name = savedNames[document.id] { return name }
-        return activeBatch?.documents.first { $0.id == document.id }?.relativeOutput ?? names[document.id] ?? BatchPlanner.defaultOutput(document, format: outputFormat)
+        return activeDocuments.plans[document.id]?.relativeOutput ?? names[document.id] ?? BatchPlanner.defaultOutput(document, format: outputFormat)
     }
 
     func outputDestinationHint(_ document: InputDocument) -> String {
         if let outcome = outcomes[document.id], outcome.state == .published, !retryQueued.contains(document.id) { return outcome.destination.path }
-        if let plan = activeBatch?.documents.first(where: { $0.id == document.id }) ?? planned.first(where: { $0.id == document.id }) { return plan.destination.path }
+        if let plan = activeDocuments.plans[document.id] ?? planned.first(where: { $0.id == document.id }) { return plan.destination.path }
         return output?.url?.appendingPathComponent(outputName(document)).path ?? "Choose an output folder"
     }
 
@@ -1429,9 +1436,19 @@ extension IntakeModel {
     }
     func resumeRecovery() {
         guard canResumeRecovery, let request = recoveredRequest, let recovery = openedRecovery else { return }
-        let existing = Set(documents.map(\.id))
-        documents += request.documents.map(\.input).filter { !existing.contains($0.id) }
-        for document in request.documents where names[document.id] == nil { names[document.id] = document.relativeOutput }
+        let replacements = QueueIntakePolicy.mergeRecovery(request.documents.map(\.input), into: &documents,
+                                                            roots: &roots, removed: &removed)
+        for (old, restored) in replacements {
+            if selection.remove(old) != nil { selection.insert(restored) }
+            if playingDocument == old { stopPlayback() }
+            names[restored] = names.removeValue(forKey: old)
+            states[old] = nil; outcomes[old] = nil; outputScopes[old] = nil; savedNames[old] = nil
+            retryQueued.remove(old); skippedExisting.remove(old)
+        }
+        for document in request.documents {
+            skippedExisting.remove(document.id)
+            if names[document.id] == nil { names[document.id] = outputFormat.replacingExtension(document.relativeOutput) }
+        }
         beginGeneration(request, recovery: recovery)
     }
     func discardRecovery(_ row: RecoveryRow) {

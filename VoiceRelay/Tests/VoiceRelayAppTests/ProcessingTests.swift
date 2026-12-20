@@ -318,6 +318,44 @@ private final class CancellableProvider: TTSBackend, @unchecked Sendable {
     await model.shutdown()
 }
 
+@Test @MainActor func settingsBackupRestoresPortablePreferencesOnly() async throws {
+    let (root, storage) = try isolatedStorage(); defer { try? FileManager.default.removeItem(at: root) }
+    let (defaults, suite) = try isolatedDefaults(); defer { defaults.removePersistentDomain(forName: suite) }
+    let model = AppModel(storage: storage, defaults: defaults)
+    model.deliveryPassword = "synthetic-password"
+    model.deliverySettings.username = "synthetic-username"
+    model.deliverySettings.feedFolderURL = URL(string: "https://private.example/podcast/")
+    model.textSize = AppTextSize(percent: 160)
+    model.preferences = SpeechPreferences(voice: .emma, speed: 1.25)
+    model.preferences.timedTranscriptsEnabled = false
+    model.preferences.effectiveNarrationOptions.notes = .omit
+    model.describeArticleImages = false
+    model.generateMissingTitles = true
+    model.useArchivedArticles = true
+    model.autoProcessEnabled = true
+    let expected = model.backupPreferences
+    let data = try JSONEncoder().encode(expected)
+    let json = String(decoding: data, as: UTF8.self)
+    #expect(!json.contains("synthetic-") && !json.contains("private.example") && !json.contains(root.path))
+
+    model.preferences = SpeechPreferences()
+    model.textSize = AppTextSize()
+    model.describeArticleImages = true
+    model.generateMissingTitles = false
+    model.useArchivedArticles = false
+    model.autoProcessEnabled = false
+    model.deliveryPassword = "other-password"
+    model.applyBackupPreferences(try JSONDecoder().decode(VoiceRelayBackupPreferences.self, from: data))
+    #expect(model.backupPreferences == expected)
+    let persisted = try #require(defaults.data(forKey: "speechPreferences"))
+    #expect(try JSONDecoder().decode(SpeechPreferences.self, from: persisted) == expected.preferences)
+    #expect(defaults.integer(forKey: "interfaceTextSizePercent") == 160)
+    #expect(defaults.bool(forKey: "useArchivedArticles"))
+    #expect(model.deliveryPassword == "other-password" && model.deliverySettings.username == "synthetic-username")
+    #expect(!model.running && !model.deliveryBusy)
+    await model.shutdown()
+}
+
 @Test @MainActor func settingsPanesShareFixedGlassControlLayout() async throws {
     #expect(SettingsView.windowWidth == 640 && SettingsView.windowHeight == 680)
     #expect(SettingsNavigation<SettingsSection>.idealWidth == 592)
@@ -3124,6 +3162,34 @@ private actor HeldDeliveryTransport: DeliveryTransport {
     await model.shutdown()
 }
 
+@Test @MainActor func refreshIsolatesMissingRecoveryTextAndClearsWarningAfterRepair() async throws {
+    let (root, persistent) = try isolatedStorage(); defer { try? FileManager.default.removeItem(at: root) }
+    let storage = ManagedSpeechStorage(audioDirectory: persistent.audioDirectory, stateRoot: persistent.stateRoot,
+        temporaryRoot: persistent.temporaryRoot, temporaryAudio: true)
+    let (defaults, suite) = try isolatedDefaults(); defer { defaults.removePersistentDomain(forName: suite) }
+    let coordinator = FixtureCoordinator()
+    let lost = try await coordinator.runReviewed(root: storage.stateRoot, review: article("lost"),
+        backend: SyntheticProvider(), storage: storage)
+    let healthy = try await coordinator.enqueue(article("healthy"), storage: storage, preferences: .init())
+    let bytes: Data
+    do {
+        let store = try NativeStore(url: storage.profile.database)
+        bytes = try #require(try store.snapshot(articleID: lost.episode.id))
+        try store.execute("DELETE FROM snapshots WHERE article_id=?", [lost.episode.id])
+    }
+    try FileManager.default.removeItem(at: lost.audioURL)
+    let model = AppModel(storage: storage, defaults: defaults)
+    model.autoProcessEnabled = false
+    model.refreshLibrary(allowDelivery: false); await model.waitForLibraryRefresh()
+    #expect(model.error == nil && model.queueItems.map(\.id) == [healthy.id])
+    #expect(model.uploadItems.first { $0.id == lost.episode.id }?.phase == .localConflict)
+    try NativeStore(url: storage.profile.database).saveSnapshot(articleID: lost.episode.id, data: bytes)
+    model.refreshLibrary(allowDelivery: false); await model.waitForLibraryRefresh()
+    #expect(model.queueItems.map(\.id) == [healthy.id, lost.episode.id])
+    #expect(model.uploadItems.first { $0.id == lost.episode.id }?.phase == .waiting)
+    await model.shutdown()
+}
+
 @Test @MainActor func remoteHistoryDoesNotMaskUnavailableUnuploadedLocalAudio() async throws {
     let (root, storage) = try isolatedStorage(); defer { try? FileManager.default.removeItem(at: root) }
     let (defaults, suite) = try isolatedDefaults(); defer { defaults.removePersistentDomain(forName: suite) }
@@ -4084,4 +4150,24 @@ private final class PublishingPreflightGate: @unchecked Sendable {
     presence.register(articles, kind: .workspace)
     await drainMainTurn()
     #expect(log.entries.suffix(2) == ["key:articles", "activate"])
+}
+
+@Test @MainActor func launchRecoveryReconcilesByIdentityAfterSuspension() async throws {
+    let (root, storage) = try isolatedStorage()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = AppModel(storage: storage, backend: { _ in SyntheticProvider() })
+    model.autoProcessEnabled = true
+    let interrupted = SpeechQueueItem(id: UUID().uuidString, title: "Interrupted", state: .running, attempts: 1)
+    let other = SpeechQueueItem(id: UUID().uuidString, title: "Other", state: .failed)
+    model.queueItems = [interrupted, other]
+    await model.resumeInterruptedForAutomation { item, _ in
+        await Task.yield()
+        model.queueItems = [other, interrupted]
+        var result = item
+        result.state = .queued
+        model.autoProcessEnabled = false
+        return result
+    }
+    #expect(model.queueItems == [other, interrupted])
+    await model.shutdown()
 }

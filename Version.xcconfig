@@ -1,4 +1,4 @@
 // Marketing versions use YYYY.M.CYCLE, with a separate release cycle per app.
 // Build numbers come from full Git history via scripts/generate-app-info.sh.
-LIBRO_MARKETING_VERSION = 2026.11.1
+LIBRO_MARKETING_VERSION = 2026.12.1
 VOICERELAY_MARKETING_VERSION = 2026.11.2

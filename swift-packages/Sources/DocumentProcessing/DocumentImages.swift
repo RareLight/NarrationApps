@@ -5,6 +5,17 @@ import CryptoKit
 import NarrationCore
 
 public enum DocumentImages {
+    static func captionPages(_ blocks: [ContentBlock]) throws -> Set<Int> {
+        var pages = Set<Int>()
+        for (index, block) in blocks.enumerated() {
+            if index.isMultiple(of: 256) { try Task.checkCancellation() }
+            if block.kind == .caption, let page = block.pdfPageIndex, !(block.narrationText ?? block.text).isEmpty {
+                pages.insert(page)
+            }
+        }
+        return pages
+    }
+
     /// Transport is supplied by the app's authorized source adapter. Ordinary
     /// extraction never fetches images, nor requires Apple Intelligence.
     public static func enrich(_ document: SemanticDocument, pdfData: Data? = nil, enabled: Bool,
@@ -86,13 +97,15 @@ public enum DocumentImages {
         }
         let ownedPDF = try await NarrationPreparationWork.run { pdfData.flatMap { PDFDocument(data: $0).map(OwnedPDFDocument.init) } }
         if let ownedPDF {
-            let pageCount = try await NarrationPreparationWork.run { ownedPDF.document.pageCount }
+            let (pageCount, captioned) = try await NarrationPreparationWork.run { [blocks] in
+                (ownedPDF.document.pageCount, try captionPages(blocks))
+            }
             for index in 0..<pageCount {
                 try Task.checkCancellation()
                 let context = DocumentPreparationProgress(stage: .reviewingImages, completed: index, total: pageCount, currentPage: index + 1)
                 progress(context)
                 if attempts < 20, descriptionElapsed < 60,
-                   !blocks.contains(where: { $0.kind == .caption && $0.pdfPageIndex == index && !($0.narrationText ?? $0.text).isEmpty }) {
+                   !captioned.contains(index) {
                     let selectedPage = try await NarrationPreparationWork.run {
                         guard let page = ownedPDF.document.page(at: index), PDFImageMetadata.hasImage(page) else { return OwnedPDFPage?.none }
                         return OwnedPDFPage(page)

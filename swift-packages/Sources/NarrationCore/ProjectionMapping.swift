@@ -54,6 +54,12 @@ public struct ProjectionMapping: Codable, Equatable, Sendable {
     }
 }
 
+/// A resource bound, distinct from malformed input or an invalid source range.
+struct MappingBudgetExceeded: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
 struct ProjectionEdit {
     let range: NSRange
     let replacement: String
@@ -102,7 +108,7 @@ struct MappedProjection {
                 result.append(normalized, source: range(offset, width), rule: normalized.utf16.elementsEqual(value.utf16) ? nil : "canonical-unicode-1")
             }
             offset += width
-            guard result.mappings.count <= 100_000 else { throw NarrationError.invalidInput("Spoken-form mapping budget exceeded. No text was truncated.") }
+            guard result.mappings.count <= 100_000 else { throw MappingBudgetExceeded("Spoken-form mapping budget exceeded. No text was truncated.") }
         }
         if let start = whitespaceStart { result.append("", source: range(start, whitespaceLength), rule: "whitespace-1") }
         return result
@@ -135,10 +141,10 @@ struct MappedProjection {
             } else { source = nil }
             result.append(edit.replacement, source: source, rule: edit.rule)
             cursor = NSMaxRange(edit.range)
-            guard result.mappings.count <= 100_000, result.length <= ns.length * 8 + 256 else { throw NarrationError.invalidInput("Spoken-form preparation exceeds its mapping or expansion budget. No text was truncated.") }
+            guard result.mappings.count <= 100_000, result.length <= ns.length * 8 + 256 else { throw MappingBudgetExceeded("Spoken-form preparation exceeds its mapping or expansion budget. No text was truncated.") }
         }
         copied(NSRange(location: cursor, length: ns.length - cursor), into: &result)
-        guard result.mappings.count <= 100_000, result.length <= ns.length * 8 + 256 else { throw NarrationError.invalidInput("Spoken-form mapping or expansion budget exceeded. No text was truncated.") }
+        guard result.mappings.count <= 100_000, result.length <= ns.length * 8 + 256 else { throw MappingBudgetExceeded("Spoken-form mapping or expansion budget exceeded. No text was truncated.") }
         return result
     }
     /// Equation edits use verified source-line ranges. A reordered line may have
@@ -185,7 +191,7 @@ struct MappedProjection {
         let offset = result.length
         result.text += next.text; result.length += next.length
         for mapping in next.mappings { result.appendMapping(mapping.shiftedSpoken(by: offset)) }
-        guard result.mappings.count <= 100_000 else { throw NarrationError.invalidInput("PDF continuation mapping budget exceeded.") }
+        guard result.mappings.count <= 100_000 else { throw MappingBudgetExceeded("PDF continuation mapping budget exceeded.") }
         return result
     }
 
@@ -280,7 +286,7 @@ struct MappedProjection {
                     }
                 }
                 try NarrationWorkCheckpoint.check()
-                if exceeded { throw NarrationError.invalidInput("Spoken-form note mapping budget exceeded. No text was truncated.") }
+                if exceeded { throw MappingBudgetExceeded("Spoken-form note mapping budget exceeded. No text was truncated.") }
                 return edits
             }
             let edits = try boundedEdits(#"\[[\p{L}\p{N}*†‡]{1,16}\]|[¹²³⁴⁵⁶⁷⁸⁹⁰†‡]"#, replacement: "", rule: "note-marker-1")
