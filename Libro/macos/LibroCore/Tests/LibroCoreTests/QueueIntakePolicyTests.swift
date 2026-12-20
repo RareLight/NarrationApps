@@ -2,6 +2,29 @@ import XCTest
 @testable import LibroCore
 
 final class QueueIntakePolicyTests: XCTestCase {
+    func testResumeAfterReimportKeepsCapturedIdentityAcrossRescans() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = ["first.txt", "book.txt", "last.txt", "recovered.txt", "later.txt"].map { root.appendingPathComponent($0) }
+        for file in files { try Data("Synthetic prose".utf8).write(to: file) }
+        var restored = try InputCollector.collect([files[1], files[3]]).documents
+        restored[0].textEncoding = .utf8
+        var roots = Array(files.prefix(3))
+        let live = try InputCollector.collect(roots).documents
+        var documents = [live[1], live[0], live[2]]
+        var removed: Set<String> = [files[3].path, "unrelated"]
+        let replacements = QueueIntakePolicy.mergeRecovery(restored, into: &documents, roots: &roots, removed: &removed)
+        XCTAssertEqual(replacements, [live[0].id: restored[0].id])
+        XCTAssertEqual(documents, [live[1], restored[0], live[2], restored[1]])
+        XCTAssertEqual(removed, ["unrelated"])
+        XCTAssertTrue(QueueIntakePolicy.mergeRecovery(restored, into: &documents, roots: &roots, removed: &removed).isEmpty)
+        XCTAssertEqual(roots.count, 4)
+        XCTAssertEqual(Set(documents.map(\.source.path)).count, 4)
+        let rescanned = try InputCollector.collect(roots + [files[4]]).documents
+        XCTAssertEqual(Set(rescanned.map(\.source)), Set(files))
+    }
+
     func testLimitAppliesAfterSkippingAndIndexPreservesOrder() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

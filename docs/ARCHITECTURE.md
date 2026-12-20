@@ -128,11 +128,17 @@ depend on a cache surviving restart.
 
 Reading List admission follows connected URL and original-site headline keys.
 Changed extraction evidence can split a group as well as join two groups.
+Automatic admission rechecks a multi-entry group's completed recordings in
+the writer transaction after extraction. Temporary audio recovery reports
+unavailable text by episode ID and keeps healthy work eligible. Database
+errors still abort the transaction.
 Publication retirement uses direct matches only, inside the writer transaction,
 and requires confirmed membership at the current destination. Verified and
 newly generated chunks share one ordered artifact and transcript timeline.
 
 Libro indexes active plans by document ID until the batch settles. The
+intake queue merges resumed inputs by canonical source path, keeping the
+captured job ID and registering the input for later rescans. The
 1,000-document recovery limit applies after Skip Existing and before capturing
 artwork and file proofs. PDF review indexes captioned pages before scanning
 images. Optional layout exhaustion can retry once with original source order.

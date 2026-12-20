@@ -157,7 +157,8 @@ source URL. It chooses readable full text over a paywall preview or failed copy.
 Among copies within 5% of the longest extracted prose, the most recently saved
 wins. Dates help choose the copy; they are not part of duplicate matching.
 Other copies stay visible in Articles. A matching completed recording suppresses
-new automatic narration for the group. Use **Re-process Audio** on the completed
+new automatic narration for the group, even when VoiceRelay finds the match
+only after reading the article headlines. Use **Re-process Audio** on the completed
 article when you want a new recording — the same arrow regenerates a current
 article whose server audio was deleted, once its server cleanup settles.
 VoiceRelay confirms the replacement audio
@@ -332,6 +333,12 @@ hash/file-identity checks. Missing unconfirmed output regenerates from retained
 text under the same episode identity and captured voice; failed rows stay manual Retry.
 Destination changes recreate released bytes and preserve old-host files. There is
 no audio-folder preference or scheduled retention policy.
+
+If both the local recording and usable saved text are missing, **Upload Queue**
+flags the affected episode. Recovery continues for other episodes. Saving a
+removed URL again does not restore its old text. For a removed article you can
+use **Re-process Audio** on the current save, or restore a library backup
+that contains the text. Existing server copies stay in place during recovery.
 
 ### Understand removal actions
 

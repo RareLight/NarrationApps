@@ -464,7 +464,15 @@ extension FixtureCoordinator {
         if admissionControl?.isCancelled == true { throw CancellationError() }
         try store.execute("BEGIN IMMEDIATE")
         do {
-            let key = "reviewed-url-v1-" + Files.hash(Data(review.page.originalURL.absoluteString.utf8))
+            let key = Self.articleSourceKey(review.page.originalURL)
+            // A recovered headline can connect a new URL to a completed copy
+            // after discovery. Recheck the final group before mutating any row.
+            if automatic, handledIDs.count > 1 {
+                let completed = try Self.admissionHistory(store).completed
+                if catalog.entries.contains(where: { handledIDs.contains($0.id) && completed.contains(Self.articleSourceKey($0.url)) }) {
+                    throw CancellationError()
+                }
+            }
             if let previous = try store.existingEpisode(sourceKey: key, resolveSnapshots: false) {
                 if automatic && Self.hasFinishedArticleAudio(previous) { throw CancellationError() }
                 if reprocess {
@@ -598,11 +606,14 @@ extension FixtureCoordinator {
     /// Temporary files can be evicted by macOS. Recover unconfirmed output from retained
     /// text, or recreate a released copy when the user changes the upload destination.
     /// Failed queue rows remain manual Retry; confirmed remote-only history stays intact.
-    public func recoverTemporaryAudio(storage: ManagedSpeechStorage, settings: DeliverySettings?) throws {
+    /// Returns episode IDs whose text is unavailable for this destination.
+    @discardableResult
+    public func recoverTemporaryAudio(storage: ManagedSpeechStorage, settings: DeliverySettings?) throws -> Set<String> {
         let database = storage.profile.database
-        guard FileManager.default.fileExists(atPath: database.path) else { return }
+        guard FileManager.default.fileExists(atPath: database.path) else { return [] }
         let store = try metadataWriter(storage.stateRoot)
         let settings = try settings?.normalized()
+        var unavailable = Set<String>()
         try store.execute("BEGIN IMMEDIATE")
         do {
             let existing = Set(try store.queue(resolveSnapshots: false).map(\.id))
@@ -615,13 +626,22 @@ extension FixtureCoordinator {
                 if let settings, DeliveryPublicationStatus.unconfirmed(episode, settings: settings) == .uploaded { continue }
                 // Disabled delivery retains confirmed history, without repeatedly regenerating it.
                 if settings == nil, episode.delivery?.status == .uploaded { continue }
-                guard try store.snapshot(articleID: episode.id) != nil else {
-                    throw RelayError.storage("Temporary audio is missing and its saved article text is unavailable.")
+                // A returning URL can make an old episode visible again without
+                // restoring purged text. Only snapshot failures are local to a row.
+                do {
+                    guard episode.articleCachePurged != true, try store.snapshot(articleID: episode.id) != nil else {
+                        unavailable.insert(episode.id)
+                        continue
+                    }
+                } catch RelayError.artifact {
+                    unavailable.insert(episode.id)
+                    continue
                 }
                 try store.saveQueueItem(SpeechQueueItem(id: episode.id, title: episode.title,
                     sourceEntryID: nil, state: .queued, sourceHost: episode.originalSourceHost ?? episode.sourceHost))
             }
             try store.execute("COMMIT")
+            return unavailable
         } catch { try? store.execute("ROLLBACK"); throw error }
     }
     public func resumeInterrupted(_ expected: SpeechQueueItem, stateRoot: URL) throws -> SpeechQueueItem? {

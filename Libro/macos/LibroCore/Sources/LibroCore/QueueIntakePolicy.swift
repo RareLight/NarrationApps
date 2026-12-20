@@ -41,6 +41,30 @@ public struct ActiveDocumentIndex: Sendable {
 }
 
 public enum QueueIntakePolicy {
+    /// Intake canonicalizes source paths but assigns fresh IDs after relaunch.
+    /// Keep the row's position and the journal's identity. Resume is also an
+    /// explicit import, so a later scan must still discover these inputs.
+    public static func mergeRecovery(_ restored: [InputDocument], into documents: inout [InputDocument],
+                                     roots: inout [URL], removed: inout Set<String>) -> [UUID: UUID] {
+        var positions = Dictionary(uniqueKeysWithValues: documents.indices.map { (documents[$0].source.path, $0) })
+        var knownRoots = Set(roots.map(\.path))
+        var replacements: [UUID: UUID] = [:]
+        for input in restored {
+            let path = input.source.path
+            removed.remove(path)
+            if knownRoots.insert(path).inserted { roots.append(input.source) }
+            if let index = positions[path] {
+                let previous = documents[index].id
+                if previous != input.id { replacements[previous] = input.id }
+                documents[index] = input
+            } else {
+                positions[path] = documents.count
+                documents.append(input)
+            }
+        }
+        return replacements
+    }
+
     /// Re-adding a finished source queues it again without duplicating its row or
     /// changing an active batch. Re-scanning older roots must not requeue them.
     public static func requeuedIDs(documents: [InputDocument], selected: [URL], active: Set<UUID>) -> Set<UUID> {

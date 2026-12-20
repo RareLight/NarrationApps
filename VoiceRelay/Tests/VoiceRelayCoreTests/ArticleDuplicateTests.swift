@@ -132,6 +132,37 @@ private func duplicatePage(_ url: URL, paragraphs: Int = 8, blocked: Bool = fals
     #expect(try await coordinator.queue(stateRoot: storage.stateRoot).map(\.id) == [next.id])
 }
 
+@Test func automaticAdmissionProtectsCompletedAudioWhenExtractionJoinsGroups() async throws {
+    let (root, storage) = duplicateStorage(); defer { try? FileManager.default.removeItem(at: root) }
+    let first = duplicateEntry("first", title: "Short saved title", date: 1)
+    let second = duplicateEntry("second", title: "Other saved title", date: 2)
+    let coordinator = FixtureCoordinator()
+    _ = try await coordinator.reconcile(.init(entries: [first], skippedEntries: 0), stateRoot: storage.stateRoot)
+    let original = try await coordinator.enqueueReadingList(first.id, storage: storage, preferences: .init(),
+        fetch: { duplicatePage($0, paragraphs: 2) }, describeImages: false, automatic: true)
+    do {
+        let store = try NativeStore(url: storage.profile.database)
+        var episode = try #require(try store.queuedEpisode(original.id))
+        episode.stage = .published; episode.audioFinalizationComplete = true
+        episode.audioHash = String(repeating: "a", count: 64)
+        episode.info = AudioInfo(duration: 1, byteLength: 1, sampleRate: 24000, channels: 1, codec: "aac")
+        try store.save(episode)
+        try store.execute("DELETE FROM speech_queue WHERE article_id=?", [original.id])
+    }
+    _ = try await coordinator.reconcile(.init(entries: [first, second], skippedEntries: 0), stateRoot: storage.stateRoot)
+    #expect(try await coordinator.automaticAdmission(stateRoot: storage.stateRoot).entries == [second])
+    await #expect(throws: CancellationError.self) {
+        try await coordinator.enqueueReadingList(second.id, storage: storage, preferences: .init(),
+            fetch: { duplicatePage($0, paragraphs: 8) }, describeImages: false, automatic: true)
+    }
+    #expect(try await coordinator.queue(stateRoot: storage.stateRoot).isEmpty)
+    let saved = try await coordinator.library(storage: storage)
+    #expect(saved.map(\.id) == [original.id] && saved.first?.stage == .published)
+    let replacement = try await coordinator.enqueueReadingList(first.id, storage: storage, preferences: .init(),
+        fetch: { duplicatePage($0) }, describeImages: false, reprocess: true)
+    #expect(replacement.id != original.id && replacement.sourceEntryID == first.id)
+}
+
 @Test func duplicateComparisonPrunesPendingLoserWhenRecoveredHeadlinesRevealMatch() async throws {
     let (root, storage) = duplicateStorage(); defer { try? FileManager.default.removeItem(at: root) }
     let first = duplicateEntry("first", title: "Short saved title", date: 1)

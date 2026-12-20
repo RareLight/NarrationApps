@@ -1661,6 +1661,44 @@ private func temporaryDeliveryStorage(_ root: URL) -> ManagedSpeechStorage {
     #expect(try await coordinator.savedAudio(storage: storage).isEmpty)
 }
 
+@Test(arguments: ["removed", "missing", "corrupt"])
+func temporaryAudioRecoveryIsolatesUnavailableText(reason: String) async throws {
+    let root = try deliveryTemporary(); defer { try? FileManager.default.removeItem(at: root) }
+    let storage = temporaryDeliveryStorage(root), coordinator = FixtureCoordinator()
+    var settings = deliverySettings()
+    let entry = ReadingListEntry(id: "original", safariID: nil, url: URL(string: "https://articles.example/one")!,
+                                 title: "Original", addedAt: .distantPast)
+    _ = try await coordinator.reconcile(.init(entries: [entry], skippedEntries: 0), stateRoot: storage.stateRoot)
+    let first = try await publishReview(storage: storage, delivery: settings)
+    let healthy = try await publishReview("two", storage: storage, delivery: settings)
+    let remote = FakeWebDAVTransport()
+    _ = try await coordinator.deliverPending(storage: storage, settings: settings,
+                                               credential: FakeCredentials(password: "x"), transport: remote)
+    #expect(!FileManager.default.fileExists(atPath: first.audioURL.path))
+    #expect(!FileManager.default.fileExists(atPath: healthy.audioURL.path))
+    if reason == "removed" {
+        _ = try await coordinator.reconcile(.init(entries: [], skippedEntries: 0), stateRoot: storage.stateRoot)
+        try await coordinator.purgeRemovedReadingListCaches(storage: storage)
+        let returned = ReadingListEntry(id: "returned", safariID: nil, url: entry.url, title: entry.title, addedAt: .now)
+        _ = try await coordinator.reconcile(.init(entries: [returned], skippedEntries: 0), stateRoot: storage.stateRoot)
+    } else {
+        let store = try NativeStore(url: storage.profile.database)
+        try store.execute(reason == "missing" ? "DELETE FROM snapshots WHERE article_id=?" :
+            "UPDATE snapshots SET hash='invalid' WHERE article_id=?", [first.episode.id])
+    }
+    settings.feedFolderURL = URL(string: "https://new.example/new-podcast/")
+    let unavailable = try await coordinator.recoverTemporaryAudio(storage: storage, settings: settings)
+    #expect(unavailable == [first.episode.id])
+    #expect(try await coordinator.queue(stateRoot: storage.stateRoot).map(\.id) == [healthy.episode.id])
+    let retained = try #require(try await coordinator.library(storage: storage).first { $0.id == first.episode.id })
+    #expect(retained.stage == .published && retained.audioHash == first.episode.audioHash)
+    #expect(retained.delivery?.destinationURL == deliverySettings().feedFolderURL)
+    let item = UploadItem(episode: retained, publication: .notUploaded, recoveryUnavailable: unavailable.contains(retained.id))
+    #expect(item.phase == .localConflict && item.detail?.contains("library backup") == true && item.isInOutbox)
+    #expect(UploadItem(episode: retained, publication: .published, recoveryUnavailable: true).phase == .published)
+    #expect(!remote.methods.contains("DELETE"))
+}
+
 @Test func temporaryAudioRecoveryPreservesManualRetryForFailedRows() async throws {
     let root = try deliveryTemporary(); defer { try? FileManager.default.removeItem(at: root) }
     let storage = temporaryDeliveryStorage(root), settings = deliverySettings(), coordinator = FixtureCoordinator()

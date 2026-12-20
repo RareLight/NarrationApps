@@ -3162,6 +3162,34 @@ private actor HeldDeliveryTransport: DeliveryTransport {
     await model.shutdown()
 }
 
+@Test @MainActor func refreshIsolatesMissingRecoveryTextAndClearsWarningAfterRepair() async throws {
+    let (root, persistent) = try isolatedStorage(); defer { try? FileManager.default.removeItem(at: root) }
+    let storage = ManagedSpeechStorage(audioDirectory: persistent.audioDirectory, stateRoot: persistent.stateRoot,
+        temporaryRoot: persistent.temporaryRoot, temporaryAudio: true)
+    let (defaults, suite) = try isolatedDefaults(); defer { defaults.removePersistentDomain(forName: suite) }
+    let coordinator = FixtureCoordinator()
+    let lost = try await coordinator.runReviewed(root: storage.stateRoot, review: article("lost"),
+        backend: SyntheticProvider(), storage: storage)
+    let healthy = try await coordinator.enqueue(article("healthy"), storage: storage, preferences: .init())
+    let bytes: Data
+    do {
+        let store = try NativeStore(url: storage.profile.database)
+        bytes = try #require(try store.snapshot(articleID: lost.episode.id))
+        try store.execute("DELETE FROM snapshots WHERE article_id=?", [lost.episode.id])
+    }
+    try FileManager.default.removeItem(at: lost.audioURL)
+    let model = AppModel(storage: storage, defaults: defaults)
+    model.autoProcessEnabled = false
+    model.refreshLibrary(allowDelivery: false); await model.waitForLibraryRefresh()
+    #expect(model.error == nil && model.queueItems.map(\.id) == [healthy.id])
+    #expect(model.uploadItems.first { $0.id == lost.episode.id }?.phase == .localConflict)
+    try NativeStore(url: storage.profile.database).saveSnapshot(articleID: lost.episode.id, data: bytes)
+    model.refreshLibrary(allowDelivery: false); await model.waitForLibraryRefresh()
+    #expect(model.queueItems.map(\.id) == [healthy.id, lost.episode.id])
+    #expect(model.uploadItems.first { $0.id == lost.episode.id }?.phase == .waiting)
+    await model.shutdown()
+}
+
 @Test @MainActor func remoteHistoryDoesNotMaskUnavailableUnuploadedLocalAudio() async throws {
     let (root, storage) = try isolatedStorage(); defer { try? FileManager.default.removeItem(at: root) }
     let (defaults, suite) = try isolatedDefaults(); defer { defaults.removePersistentDomain(forName: suite) }

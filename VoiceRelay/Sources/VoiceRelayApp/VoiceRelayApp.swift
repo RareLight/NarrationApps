@@ -109,6 +109,7 @@ final class AppModel {
     }
     var preferences = SpeechPreferences() { didSet { if oldValue.modelSelection != preferences.modelSelection { voiceSamplePlayer.stop(); pronunciationPreview.stop(); runtimeTestResult = .untested; runtimeVerificationFailed = false }; savePreferences() } }
     var audioCleanupError: String?
+    private var unavailableRecoveryIDs = Set<String>()
     /// Set-and-forget automation preferences; storage-injected models stay manual by default.
     var autoAdmitEnabled = false
     var autoProcessEnabled = false { didSet { saveAutoProcess() } }
@@ -839,11 +840,12 @@ final class AppModel {
             do {
                 let storage = speechStorage
                 var sourceCleanupError: String?
+                var unavailable: Set<String>?
                 if !sweepsBlocked {
                     do { try await coordinator.purgeRemovedReadingListCaches(storage: storage, debugLog: deliveryDebugLog) }
                     catch is CancellationError { return }
                     catch { sourceCleanupError = "Removed-article cache cleanup needs attention; it will retry." }
-                    try await coordinator.recoverTemporaryAudio(storage: storage,
+                    unavailable = try await coordinator.recoverTemporaryAudio(storage: storage,
                         settings: deliverySettings.enabled ? deliverySettings : nil)
                 }
                 let items = try await coordinator.queue(stateRoot: storage.stateRoot)
@@ -875,6 +877,7 @@ final class AppModel {
                 guard progressID == token, audioLibraryRevision == audioRevision, !running else { return }
                 if let result, library.contains(where: { $0.id == result.episode.id && $0.stage == .expired && $0.manualAudioDeletionRequested != true }) { self.result = nil }
                 queueItems = items; savedEpisodes = saved; audioCleanupError = cleanupError
+                if let unavailable { unavailableRecoveryIDs = unavailable }
                 queueSavedDates = Dictionary(uniqueKeysWithValues: library.compactMap { episode in
                     episode.readingListSavedAt.map { (episode.id, $0) }
                 })
@@ -1520,6 +1523,7 @@ final class AppModel {
     }
     func audioState(_ episode: Episode) -> UploadItem {
         UploadItem(episode: episode, publication: savedAudioDeliveryStatus(episode),
+            recoveryUnavailable: unavailableRecoveryIDs.contains(episode.id),
             blocked: presentationDeliveryIdentity != nil && deliveryPublicationSettingsHash == presentationDeliveryIdentity && deliveryVerificationFailedIDs.contains(episode.id),
             feedError: presentationDeliveryIdentity != nil && deliveryPublicationSettingsHash == presentationDeliveryIdentity ? deliveryFeedError : nil,
             progress: deliveryBusy ? uploadProgress[episode.id] : nil)

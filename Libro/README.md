@@ -70,7 +70,9 @@ issues show diagnostics. Closing a preview cancels its remaining text analysis.
 and checks captured source/destination identities and settings. Opening does not
 start speech; **Resume** starts remaining work using the captured voice,
 pronunciation, narration and replacement consent. Completed outputs are verified
-and excluded. A changed source or destination fails closed; restore the original
+and excluded. If you already reimported a file, Resume uses its existing queue
+position and the saved batch settings. Adding other files keeps the resumed
+documents in the queue. A changed source or destination fails closed; restore the original
 location or create a new batch. **Discard Checkpoints…** removes only private
 recovery data and preserves source files and completed recordings. Interrupted
 records remain until resumed or explicitly discarded; fully settled, verified

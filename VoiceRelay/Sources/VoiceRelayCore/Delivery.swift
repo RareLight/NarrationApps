@@ -1170,18 +1170,16 @@ extension FixtureCoordinator {
         }
     }
 
-    /// Read queue and history once per discovery revision, independently of UI filtering.
-    public func automaticAdmission(stateRoot: URL) throws -> (entries: [ReadingListEntry], queue: [SpeechQueueItem]) {
-        guard let store = try metadataReader(stateRoot) else { return ([], []) }
-        try store.execute("BEGIN")
-        defer { try? store.execute("ROLLBACK") }
-        let catalog = try store.catalog()
-        let episodes = try store.query("SELECT source_key,record FROM episodes").map {
-            try Task.checkCancellation()
-            return ($0[0], try JSONDecoder().decode(Episode.self, from: Data($0[1].utf8)))
-        }
+    /// Both discovery and late duplicate matches must recognize superseded
+    /// recordings and legacy server history under their original sources.
+    static func admissionHistory(_ store: NativeStore) throws
+        -> (recorded: [String: [Episode]], removed: Set<String>, completed: Set<String>) {
         var recorded: [String: [Episode]] = [:]
-        for (key, episode) in episodes {
+        var removed = Set<String>()
+        for row in try store.query("SELECT source_key,record FROM episodes") {
+            try Task.checkCancellation()
+            let key = row[0], episode = try JSONDecoder().decode(Episode.self, from: Data(row[1].utf8))
+            if episode.readingListRemoved == true { removed.insert(episode.id) }
             recorded[key, default: []].append(episode)
             if let identity = episode.originalSourceIdentity, identity != key {
                 recorded[identity, default: []].append(episode)
@@ -1190,12 +1188,21 @@ extension FixtureCoordinator {
                 if identity != key { recorded[identity, default: []].append(episode) }
             }
         }
-        let removed = Set(episodes.compactMap { $0.1.readingListRemoved == true ? $0.1.id : nil })
+        let completed = Set(recorded.compactMap { key, matches in matches.contains(where: Self.hasFinishedArticleAudio) ? key : nil })
+        return (recorded, removed, completed)
+    }
+
+    /// Read queue and history once per discovery revision, independently of UI filtering.
+    public func automaticAdmission(stateRoot: URL) throws -> (entries: [ReadingListEntry], queue: [SpeechQueueItem]) {
+        guard let store = try metadataReader(stateRoot) else { return ([], []) }
+        try store.execute("BEGIN")
+        defer { try? store.execute("ROLLBACK") }
+        let catalog = try store.catalog()
+        let (recorded, removed, completed) = try Self.admissionHistory(store)
         let queue = try store.queue(resolveSnapshots: false).filter { !removed.contains($0.id) }
         let queued = Set(queue.compactMap(\.sourceEntryID))
         let handled = catalog.handledIDs
         let groups = ArticleDuplicates.groups(catalog.entries, evidence: catalog.duplicateEvidence ?? [:])
-        let completed = Set(recorded.compactMap { key, matches in matches.contains(where: Self.hasFinishedArticleAudio) ? key : nil })
         let protected = catalog.entriesWithCompletedAudio(sourceKeys: completed, groups: groups)
         var unreviewed = Set<String>()
         for group in groups where group.count > 1 {

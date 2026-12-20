@@ -334,7 +334,7 @@ final class IntakeModel {
     var recoveryBusy = false
     @ObservationIgnored private var openedRecovery: LibroBatchRecovery?
     @ObservationIgnored private var recoveredRequest: BatchRequest?
-    var canResumeRecovery: Bool { recoveredRequest != nil && !isGenerating && !recoveryBusy }
+    var canResumeRecovery: Bool { recoveredRequest != nil && !isGenerating && !recoveryBusy && !busy }
     private var outputScopes: [UUID: DirectoryAccess] = [:]
     private var savedNames: [UUID: String] = [:]
     private var activity: NSObjectProtocol?
@@ -1436,9 +1436,19 @@ extension IntakeModel {
     }
     func resumeRecovery() {
         guard canResumeRecovery, let request = recoveredRequest, let recovery = openedRecovery else { return }
-        let existing = Set(documents.map(\.id))
-        documents += request.documents.map(\.input).filter { !existing.contains($0.id) }
-        for document in request.documents where names[document.id] == nil { names[document.id] = document.relativeOutput }
+        let replacements = QueueIntakePolicy.mergeRecovery(request.documents.map(\.input), into: &documents,
+                                                            roots: &roots, removed: &removed)
+        for (old, restored) in replacements {
+            if selection.remove(old) != nil { selection.insert(restored) }
+            if playingDocument == old { stopPlayback() }
+            names[restored] = names.removeValue(forKey: old)
+            states[old] = nil; outcomes[old] = nil; outputScopes[old] = nil; savedNames[old] = nil
+            retryQueued.remove(old); skippedExisting.remove(old)
+        }
+        for document in request.documents {
+            skippedExisting.remove(document.id)
+            if names[document.id] == nil { names[document.id] = outputFormat.replacingExtension(document.relativeOutput) }
+        }
         beginGeneration(request, recovery: recovery)
     }
     func discardRecovery(_ row: RecoveryRow) {

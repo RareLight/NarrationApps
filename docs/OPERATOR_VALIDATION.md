@@ -334,7 +334,9 @@ separate from automated fixture tests.
   selection and keyboard actions. Switch panes and confirm unchanged saves do
   not start another admission. After narration, look for the green **Narration
   Complete** checkmark and blue **Re-process Audio** arrow. A duplicate save
-  with matching audio should skip generation. Change voices and click the arrow
+  with matching audio should skip generation. Repeat with different saved
+  titles that resolve to the same headline on the original site. Verify that
+  the completed episode stays available. Change voices and click the arrow
   on the original article. Confirm that only the requested source is reprocessed,
   and that the older audio and transcript survive until the replacement is
   confirmed in the feed. Interrupt upload and verify the original stays available.
@@ -362,6 +364,9 @@ separate from automated fixture tests.
   even with automation off, without changing preferences. Repeated clicks coalesce.
   Test Stop and Quit during speech/finalization, then relaunch/resume/retry: no
   duplicate episodes, automatic failed-row replay, or replacement of completed audio.
+  In a disposable library, remove a published article from Safari, refresh,
+  save it again and change the test destination. Verify Upload Queue identifies
+  missing text for released audio while another retained article recovers.
 - [ ] **V11 — Publishing and credentials (live).** With normal signing, test
   an existing protected credential: background publishing must not prompt; follow
   the re-save instruction in Publishing once. Cancelling Save preserves the old
@@ -706,6 +711,8 @@ acceptance of the server or credential policy.
   Use **Queue Actions → Interrupted Batches…**, restore original file access and
   confirm that only **Resume** starts speech. Check explicit checkpoint discard
   and retained damaged records without changing source or completed audio.
+  Reimport a file before resuming its batch, then stop and add another file.
+  Verify one row per file, the captured job settings and unrelated queue order.
 - [ ] **VS03 — Live API/private access.** Use an ordinary
   configurable client for default MP3/PCM streaming and buffered WAV. With
   complete-file responses enabled, request `response_format: "json"`, decode the
