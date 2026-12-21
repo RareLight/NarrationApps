@@ -7,8 +7,10 @@ The containing commit identifies committed source. The November 10–12 entries
 describe worktree changes based on `8723c9e`. See
 [monorepo migration](archive/MONOREPO_MIGRATION.md), [architecture](ARCHITECTURE.md),
 [remaining work](IMPLEMENTATION_PLAN.md) and [operator validation](OPERATOR_VALIDATION.md).
-Private document reviews and their input-specific results are retained locally;
-they are excluded from the publication history. Synthetic fixtures remain maintained.
+Private document reviews and their input-specific results were excluded from the
+publication history. Historical `.local/` evidence was cleared on December 21,
+2026. Paths below identify where evidence was recorded, not files still available
+in this checkout. Synthetic fixtures remain maintained.
 
 ## Complexity and recovery — December 17, 2026
 
@@ -28,7 +30,7 @@ Tests for renamed queue entries now cover planning, claim and fixed batches.
 The model setup test follows the existing offline and folder recovery guidance.
 
 Both workspace configurations and all four ad hoc bundle audits passed.
-Local evidence is under `.local/validation/full-DC7E5E1F-A6B3-4F55-9E50-E52AAF2D2615/`
+The evidence was recorded under `.local/validation/full-DC7E5E1F-A6B3-4F55-9E50-E52AAF2D2615/`
 and `.local/validation/release-2DA8362D-6A9C-405F-A88F-C6795F60CC4B/`.
 The installed Metal toolchain was selected explicitly for these commands.
 See the [regression corpus](REGRESSION_CORPUS.md) for test owners.

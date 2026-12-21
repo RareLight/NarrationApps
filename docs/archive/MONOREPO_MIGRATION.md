@@ -35,7 +35,7 @@ retained only in local recovery copies, avoiding unsanitized publication refs.
 The import excludes obsolete validation/design records, historical document
 excerpts, local signing configuration, generated icon exports/previews and personal
 home paths. The old root status log is replaced by a source-focused current status;
-input-specific private results remain local. No model weights or personal input
+input-specific private results were kept locally at migration time. No model weights or personal input
 PDF/EPUB/audio files are included. Maintained synthetic fixtures, authored product
 artwork, the bundled synthetic voice samples, patches and original licenses remain.
 Root ignores cover private inputs, model weights, credentials, caches, library
@@ -44,14 +44,13 @@ review of deliberately forced additions.
 
 ## Local recovery
 
-On the migration machine, ignored `.local/monorepo-migration/` contains the original `root.git`, `Libro.git`
-and `VoiceRelay.git` directories under `original-git/`, import commit maps,
-privacy inventories and local validation evidence. They are not part of a fresh
-clone. These are private backups;
-never publish that directory or force-add its contents. Existing ignored app data,
-model assets and build caches remain in place. Original sibling checkouts outside
-NarrationApps are unchanged. Restoring the old metadata would restore the former
-three-repository layout; preserve any newer monorepo work before doing so.
+At migration time, ignored `.local/monorepo-migration/` held the original
+`root.git`, `Libro.git` and `VoiceRelay.git` directories under `original-git/`,
+import commit maps, privacy inventories and local validation evidence. Those
+local migration backups were cleared on December 21, 2026 and are not part of a
+fresh clone. Any separate copies are private and must not be published. Restoring
+old metadata would restore the former three-repository layout; preserve any newer
+monorepo work before doing so.
 
 ## Validation
 
@@ -83,7 +82,8 @@ findings, plus path/home-directory/private-identity/model/large-blob checks.
 The largest reachable blob is the intended podcast cover image (1,078,151 bytes).
 Thirteen representative private/generated paths pass ignore checks; the tracked
 tree contains no Git links, symlinks, caches or private migration storage.
-Git object integrity checks pass. Detailed inventories and import maps remain local.
+Git object integrity checks passed. Detailed inventories and import maps were
+kept locally at migration time and were cleared with the migration backups.
 
 No speech models, real credentials or personal documents were used in validation.
 GUI, listening, protected files, live services and signing accounts remain

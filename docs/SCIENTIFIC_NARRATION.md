@@ -109,7 +109,8 @@ injected recognition, budgets and cancellation. Normal fixtures use synthetic
 content and never access supplied books or invoke native document recognition.
 
 The explicitly authorized private PDF reviews, source/preview exports, renders and
-reports stay in `.local/science-review/`. Current status records the actual gates.
+reports were stored in `.local/science-review/` and were cleared with the old
+local evidence on December 21, 2026. Current status records the actual gates.
 Headless text/preparation comparisons are separate from GUI and listening
 acceptance. Unreliable source encodings, detailed notation and image-table OCR
 quality remain visible limitations, not claimed scientific transcription accuracy.

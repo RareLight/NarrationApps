@@ -80,5 +80,8 @@ automatically authorize further implementation.
 
 Project commands default to the NarrationApps root. A guide must explicitly name
 another working directory. Package-relative technical paths are labelled where
-used. Private `.local/` evidence is optional local history, not a fresh-clone
-prerequisite, and third-party source text/licenses retain their original wording.
+used. Private `.local/` evidence is optional, ignored local history, not a
+fresh-clone prerequisite. Its historical contents were cleared on December 21,
+2026. References to earlier local evidence describe where it was stored and do
+not imply that it is still available. Third-party source text/licenses retain
+their original wording.

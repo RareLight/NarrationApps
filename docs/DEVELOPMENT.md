@@ -52,13 +52,15 @@ build, fake packaging test or Metal probe a speech/operator acceptance result.
 ## Build artifact retention and operator candidates
 
 Routine builds reuse `.build/WorkspaceDerivedData`; do not create another full
-DerivedData tree for every implementation slice. Keep validation logs, receipts
-and fingerprints in `.local/validation/`. When an operator needs a separate
+DerivedData tree for every implementation slice. Validation logs, receipts
+and fingerprints are generated in `.local/validation/` and may be removed
+when no longer needed. Historical local evidence was cleared on December 21,
+2026. When an operator needs a separate
 candidate, retain only the complete app bundles and their relevant evidence;
 do not copy or retain an entire build cache as the candidate. Never replace or
 prune a bundle while it is running or under active operator review. Reuse one
 working build cache after review, and remove superseded generated validation
-trees once their evidence has been retained. Keep shared dependency checkouts
+trees when their evidence is no longer needed. Keep shared dependency checkouts
 when pruning so the next build can prepare offline without downloading them.
 Source, model storage, user libraries, completed audio and private validation
 inputs/outputs are separate from disposable root build intermediates.
